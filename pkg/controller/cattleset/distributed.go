@@ -38,10 +38,19 @@ import (
 )
 
 const (
-	// heartbeatStaleAfter is how long a site's admission heartbeat may be silent
-	// before the gate agent is considered gone: three of the agent's default
-	// heartbeats (20 s).
-	heartbeatStaleAfter = 60 * time.Second
+	// DefaultHeartbeatStaleAfter is how old a site's admission heartbeat may look
+	// on the hub before the gate agent is considered gone.
+	//
+	// The hub never sees the heartbeat directly: the OCM work agent copies it into
+	// the ManifestWork's status feedback on its own status sync period (about 60 s
+	// on the lab's v1.3.1 agent), and the gate agent rewrites it every 20 s. Seen
+	// from the hub, a healthy heartbeat is therefore up to sync period plus 20 s
+	// old (104 s measured on the lab). The old 60 s bound made GateAgentStale flap
+	// with every agent running, and every flap read the serving site as not
+	// admitted and its member as not ready. Admission itself is spoke-local and
+	// never depends on this bound; it only decides how soon the hub notices a dead
+	// agent.
+	DefaultHeartbeatStaleAfter = 180 * time.Second
 	// minRequeue and maxRequeue bound the timer that re-reads Leases for expiry.
 	minRequeue = 2 * time.Second
 	maxRequeue = 30 * time.Second
@@ -52,6 +61,13 @@ func (r *Reconciler) now() time.Time {
 		return r.Now()
 	}
 	return time.Now()
+}
+
+func (r *Reconciler) heartbeatStaleAfter() time.Duration {
+	if r.HeartbeatStaleAfter > 0 {
+		return r.HeartbeatStaleAfter
+	}
+	return DefaultHeartbeatStaleAfter
 }
 
 func (r *Reconciler) lease(ctx context.Context, name string) LeaseObservation {
@@ -523,7 +539,7 @@ func (r *Reconciler) readSiteViews(ctx context.Context, cs *api.CattleSet, membe
 				v.AdmissionReason = "NoPods"
 			}
 		default:
-			fresh := !v.Feedback.heartbeat.IsZero() && now.Sub(v.Feedback.heartbeat) <= heartbeatStaleAfter
+			fresh := !v.Feedback.heartbeat.IsZero() && now.Sub(v.Feedback.heartbeat) <= r.heartbeatStaleAfter()
 			v.HeartbeatStale = !fresh
 			switch {
 			case !fresh:

@@ -72,6 +72,12 @@ type Reconciler struct {
 	// retired once a Member serves instead of being adopted.
 	LocalClusterName string
 
+	// HeartbeatStaleAfter is how old a site's admission heartbeat may look on
+	// the hub before its gate agent is reported stale. Zero means
+	// DefaultHeartbeatStaleAfter. It must exceed the OCM work agent's status
+	// sync period plus the gate agent's heartbeat interval.
+	HeartbeatStaleAfter time.Duration
+
 	// Now is injectable for tests.
 	Now func() time.Time
 
