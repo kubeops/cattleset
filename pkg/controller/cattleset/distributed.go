@@ -141,10 +141,8 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 		appObs = r.lease(ctx, primaryLeaseName(groupName))
 	}
 	var depObs []LeaseObservation
-	for _, dg := range ord.DepGroups {
-		if dg.Found {
-			depObs = append(depObs, r.lease(ctx, primaryLeaseName(dg.Name)))
-		}
+	for _, dg := range foundDepGroups(ord) {
+		depObs = append(depObs, r.lease(ctx, primaryLeaseName(dg.Name)))
 	}
 	health := map[string]LeaseObservation{}
 	for _, m := range members {
@@ -175,6 +173,25 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 	}
 	desired := ComputePosture(in)
 
+	// Capacity is decided; from here on the hub's view of admission is corrected
+	// for the feedback lag after a gated Lease moved.
+	settling := false
+	if d.Gate != nil {
+		leases := map[string]LeaseObservation{}
+		if groupName != "" {
+			leases[primaryLeaseName(groupName)] = appObs
+		}
+		for i, dg := range foundDepGroups(ord) {
+			leases[primaryLeaseName(dg.Name)] = depObs[i]
+		}
+		for _, name := range gateLeases(d.Gate) {
+			if _, ok := leases[name]; !ok {
+				leases[name] = r.lease(ctx, name)
+			}
+		}
+		settling = settleAdmission(views, d.Gate, leases)
+	}
+
 	// Distribution flip (false to true): keep the incumbent site active until
 	// every site is ready, so enabling DR under load drops no endpoints.
 	incumbent, enabling := r.adoptionState(ctx, cs, in, desired)
@@ -191,6 +208,9 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 	// Rollout sequencing. A paused herd, a switchover or an unsettled failover
 	// holds template propagation; capacity and admission are never held.
 	holdReason := rolloutHoldReason(cs, ord)
+	if holdReason == "" && settling {
+		holdReason = holdAdmissionSettling
+	}
 	maxUnavailable := r.maxUnavailableOf(cs)
 	rollSites := r.gatherRolloutSites(cs, sites, views)
 	plan := rolloutPlan(cs.Spec.RolloutOrder, maxUnavailable, rollSites, holdReason != "")
