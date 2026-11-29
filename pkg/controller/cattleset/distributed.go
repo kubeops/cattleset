@@ -560,6 +560,7 @@ func (r *Reconciler) gatherRolloutSites(cs *api.CattleSet, sites []SiteDesired, 
 			TargetRevision: siteRevision(cs, site.ClusterName),
 			Updated:        v.Feedback.updated,
 			Available:      v.Feedback.available,
+			Replicas:       v.Feedback.replicas,
 		}
 		if fb := v.Feedback; fb.generation > 0 && fb.observedGeneration >= fb.generation {
 			rs.CurrentRevision = fb.spokeRevision
@@ -572,6 +573,8 @@ func (r *Reconciler) gatherRolloutSites(cs *api.CattleSet, sites []SiteDesired, 
 // siteFeedback is what a site's ManifestWork reports.
 type siteFeedback struct {
 	ready, updated, available int32
+	// replicas is every pod of the site's Deployment, old revisions included.
+	replicas int32
 	// revision is the revision the hub last wrote into the site's ManifestWork.
 	revision string
 	// spokeRevision, generation and observedGeneration are read from the spoke's
@@ -613,6 +616,8 @@ func readFeedbackFromMW(mw *apiworkv1.ManifestWork) siteFeedback {
 					fb.updated = int32(*v.Value.Integer)
 				case feedbackAvailable:
 					fb.available = int32(*v.Value.Integer)
+				case feedbackReplicas:
+					fb.replicas = int32(*v.Value.Integer)
 				case feedbackGeneration:
 					fb.generation = *v.Value.Integer
 				case feedbackObservedGeneration:

@@ -69,7 +69,7 @@ func TestFeedbackPathsResolveOnTheWorkAgent(t *testing.T) {
 
 	dep := map[string]any{
 		"metadata": map[string]any{"generation": int64(4), "labels": map[string]any{api.RevisionLabel: "abc123"}},
-		"status":   map[string]any{"observedGeneration": int64(4), "readyReplicas": int64(2), "updatedReplicas": int64(2), "availableReplicas": int64(2)},
+		"status":   map[string]any{"observedGeneration": int64(4), "readyReplicas": int64(2), "updatedReplicas": int64(2), "availableReplicas": int64(2), "replicas": int64(2)},
 	}
 	for _, p := range deploymentFeedbackConfig(&apps.Deployment{}).FeedbackRules[0].JsonPaths {
 		if _, ok := resolve(t, p.Path, dep); !ok {
@@ -124,6 +124,18 @@ func TestRolloutSiteReadsTheSpoke(t *testing.T) {
 	s.CurrentRevision = "new"
 	if !siteConverged(s, 1) {
 		t.Fatal("a site on the target revision with all replicas updated read as not converged")
+	}
+
+	// Seen on the lab: one replica, maxUnavailable 1, a new pod that cannot pull
+	// its image. The Deployment reports updated=1 available=1 (the old pod) and
+	// replicas=2. That is not a finished rollout.
+	stuck := rolloutSite{ClusterName: "a", TargetRevision: "new", CurrentRevision: "new", Desired: 1, Updated: 1, Available: 1, Replicas: 2}
+	if siteConverged(stuck, 1) {
+		t.Fatal("a site whose new pod is not available (old pod still serving) read as converged")
+	}
+	// The old pod already gone and the new one not available: still not done.
+	if siteConverged(rolloutSite{ClusterName: "a", TargetRevision: "new", CurrentRevision: "new", Desired: 1, Updated: 1, Available: 0, Replicas: 1}, 1) {
+		t.Fatal("a site with no available pod read as converged")
 	}
 }
 
