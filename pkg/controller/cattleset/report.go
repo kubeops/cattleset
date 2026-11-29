@@ -19,6 +19,7 @@ package cattleset
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"time"
 
 	api "kubeops.dev/cattleset/apis/apps/v1"
@@ -100,7 +101,7 @@ func (r *Reconciler) applyMember(ctx context.Context, cs *api.CattleSet, group, 
 		"metadata":   map[string]any{"name": group},
 		"status":     map[string]any{"members": []any{entry}},
 	}}
-	if err := r.Status().Patch(ctx, u, client.Apply, client.FieldOwner(api.FailoverGroupFieldManager), client.ForceOwnership); err != nil {
+	if err := r.Status().Patch(ctx, u, client.Apply, client.FieldOwner(memberFieldManager(cs)), client.ForceOwnership); err != nil {
 		return err
 	}
 	r.mu.Lock()
@@ -119,22 +120,46 @@ func (r *Reconciler) forgetReport(cs *api.CattleSet) {
 	delete(r.lastReport, types.NamespacedName{Namespace: cs.Namespace, Name: cs.Name})
 }
 
+// memberFieldManager is the field manager one herd reports its member entry with.
+//
+// It must be per herd. Server-side apply treats one manager's applied list as the
+// whole of what it owns: with a manager shared by every CattleSet, each herd's
+// apply (a list holding only its own entry) released the entries of the other
+// herds in the same group, and a deletion withdrew all of them. A field manager
+// is at most 128 bytes, so a long namespace and name are hashed.
+func memberFieldManager(cs *api.CattleSet) string {
+	m := api.FailoverGroupFieldManager + "/" + cs.Namespace + "/" + cs.Name
+	if len(m) <= 128 {
+		return m
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(cs.Namespace + "/" + cs.Name))
+	return fmt.Sprintf("%s/%x", api.FailoverGroupFieldManager, h.Sum64())
+}
+
 // withdrawMember removes this herd's entry from its FailoverGroup when the herd is
 // deleted, so a group is not left waiting on a member that no longer exists. It
-// applies an empty member list under this controller's field manager, which
-// releases the entry it owned.
+// applies an empty member list under the herd's field manager, which releases the
+// entry it owned, and then under the shared manager older releases used, which
+// releases an entry written before the upgrade. An entry another herd has since
+// re-reported is co-owned by that herd's manager and stays.
 func (r *Reconciler) withdrawMember(ctx context.Context, cs *api.CattleSet, group string) error {
 	if group == "" {
 		return nil
 	}
-	u := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": petsetapi.SchemeGroupVersion.String(),
-		"kind":       petsetapi.ResourceKindFailoverGroup,
-		"metadata":   map[string]any{"name": group},
-		"status":     map[string]any{"members": []any{}},
-	}}
 	r.forgetReport(cs)
-	return client.IgnoreNotFound(r.Status().Patch(ctx, u, client.Apply, client.FieldOwner(api.FailoverGroupFieldManager), client.ForceOwnership))
+	for _, manager := range []string{memberFieldManager(cs), api.FailoverGroupFieldManager} {
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": petsetapi.SchemeGroupVersion.String(),
+			"kind":       petsetapi.ResourceKindFailoverGroup,
+			"metadata":   map[string]any{"name": group},
+			"status":     map[string]any{"members": []any{}},
+		}}
+		if err := r.Status().Patch(ctx, u, client.Apply, client.FieldOwner(manager), client.ForceOwnership); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // handleSwitchover runs one pass of the planned switchover and applies the part

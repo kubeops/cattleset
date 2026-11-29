@@ -4,6 +4,7 @@ These are the plain-manifest form of the two CattleSet roles. The Helm chart (`c
 
 - `hub.yaml`: the hub controller and its admission webhook. Two replicas, leader election on, no gate agent. Install once, on the OCM hub.
 - `gate-agent.yaml`: the spoke gate agent. Install on **every Member spoke**, with `--dc-name` set to that spoke's managed cluster name. In production the OCM add-on that ships dr-controlplane's agent can deliver it by ManifestWork instead.
+- `spoke-work-agent-traffic.yaml`: on every Member spoke whose herds use `traffic.httpRoute` or `traffic.gslb`, lets the OCM work agent apply those objects (a stock klusterlet is forbidden to).
 
 Prerequisites on the hub: OCM (the `ManifestWork` CRD), petset's CRDs (`PlacementPolicy`, `FailoverGroup`), and dr-controlplane. A webhook needs a serving certificate in `cattleset-webhook-tls` and the `MutatingWebhookConfiguration` and `ValidatingWebhookConfiguration` with its CA bundle (cert-manager or the installer chart does this; it is not repeated here).
 
