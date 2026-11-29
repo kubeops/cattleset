@@ -44,6 +44,7 @@ const (
 	feedbackAdmission = "admission"
 	feedbackHeartbeat = "admissionObservedAt"
 
+	feedbackReplicas           = "replicas"
 	feedbackObservedGeneration = "observedGeneration"
 	feedbackGeneration         = "generation"
 	feedbackSpokeRevision      = "revision"
@@ -197,6 +198,7 @@ func deploymentFeedbackConfig(dep *apps.Deployment) apiworkv1.ManifestConfigOpti
 				{Name: feedbackReady, Path: ".status.readyReplicas"},
 				{Name: feedbackUpdated, Path: ".status.updatedReplicas"},
 				{Name: feedbackAvailable, Path: ".status.availableReplicas"},
+				{Name: feedbackReplicas, Path: ".status.replicas"},
 				{Name: feedbackObservedGeneration, Path: ".status.observedGeneration"},
 				{Name: feedbackGeneration, Path: ".metadata.generation"},
 				{Name: feedbackSpokeRevision, Path: mapKeyPath(".metadata.labels", api.RevisionLabel)},
