@@ -771,3 +771,21 @@ var (
 	_ = ptr.To[int32]
 	_ = apiworkv1.GroupName
 )
+
+// Seen on the lab: the OCM work agent syncs status feedback about every 60 s and
+// the gate agent beats every 20 s, so a healthy heartbeat looked up to 104 s old
+// on the hub. That must not read as a dead agent (or as an unadmitted site).
+func TestReconcileToleratesFeedbackLag(t *testing.T) {
+	h := steady(t)
+	h.siteUp("spoke-1", siteState{available: 6, admission: gate.ReasonAdmitted, beat: h.now.Add(-104 * time.Second)})
+	h.siteUp("spoke-2", siteState{available: 3, admission: gate.ReasonNotActiveHere, beat: h.now.Add(-90 * time.Second)})
+	h.reconcile()
+	if c := h.cond(api.ConditionGateAgentStale); c == nil || c.Status != metav1.ConditionFalse {
+		t.Fatalf("GateAgentStale = %+v with heartbeats inside one feedback period", c)
+	}
+	for _, s := range h.cs().Status.Sites {
+		if s.ClusterName == "spoke-1" && !s.Admitted {
+			t.Error("the serving site was reported unadmitted because of feedback lag")
+		}
+	}
+}
