@@ -95,6 +95,24 @@ type statusFacts struct {
 
 	stalled      bool
 	stalledKnown bool
+
+	// rollout is every Member site's rollout view, rolloutHold why template
+	// propagation is held ("" when it is not).
+	rollout        []rolloutSite
+	rolloutHold    string
+	maxUnavailable int32
+}
+
+// rolloutState says whether every Member site runs its target revision, and if
+// not, which sites lag.
+func rolloutState(sites []rolloutSite, maxUnavailable int32) (done bool, lagging []string) {
+	for _, s := range sites {
+		if !siteConverged(s, maxUnavailable) {
+			lagging = append(lagging, s.ClusterName)
+		}
+	}
+	sort.Strings(lagging)
+	return len(lagging) == 0, lagging
 }
 
 // writeStatus projects the reconcile's result onto cs.Status. It only sets
@@ -205,7 +223,21 @@ func (r *Reconciler) writeStatus(cs *api.CattleSet, f statusFacts) {
 
 	setCond(cs, f.now, api.ConditionPostureConverged, converged, ifElse(converged, "PostureConverged", "SitesConverging"), "")
 	setCond(cs, f.now, api.ConditionAvailable, totalAvailable > 0, ifElse(totalAvailable > 0, "MinimumReplicasAvailable", "NoAvailableReplicas"), "")
-	setCond(cs, f.now, api.ConditionProgressing, !converged, ifElse(converged, "Converged", "Progressing"), "")
+	// Progressing covers both the replica counts and the template: a site that
+	// still runs an older revision is not converged, and when propagation is held
+	// the condition says so and why, instead of reporting Converged.
+	rolledOut, lagging := rolloutState(f.rollout, f.maxUnavailable)
+	switch {
+	case !rolledOut && f.rolloutHold != "":
+		setCond(cs, f.now, api.ConditionProgressing, true, "RolloutHeld",
+			"template propagation is held ("+f.rolloutHold+"); sites not on the current revision: "+strings.Join(lagging, ", "))
+	case !rolledOut:
+		setCond(cs, f.now, api.ConditionProgressing, true, "RollingOut", "sites not on the current revision: "+strings.Join(lagging, ", "))
+	case !converged:
+		setCond(cs, f.now, api.ConditionProgressing, true, "Progressing", "")
+	default:
+		setCond(cs, f.now, api.ConditionProgressing, false, "Converged", "")
+	}
 
 	groupPhase := ""
 	if f.ord.Group != nil {

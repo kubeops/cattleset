@@ -21,6 +21,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	apiworkv1 "open-cluster-management.io/api/work/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -47,7 +49,8 @@ func renderHTTPRoute(cs *api.CattleSet) *gwv1.HTTPRoute {
 		hostnames = []gwv1.Hostname{gwv1.Hostname(cs.Spec.Traffic.GSLB.Host)}
 	}
 
-	port := gwv1.PortNumber(80)
+	// The backend port is the Service's own port (its first one), not a fixed 80.
+	port := gwv1.PortNumber(trafficPort(cs))
 	svcKind := gwv1.Kind("Service")
 	return &gwv1.HTTPRoute{
 		TypeMeta: metav1.TypeMeta{APIVersion: gwv1.GroupVersion.String(), Kind: "HTTPRoute"},
@@ -102,9 +105,53 @@ func renderGslb(cs *api.CattleSet, mode api.CattleMode, holder string) *unstruct
 	u.SetNamespace(cs.Namespace)
 	u.SetLabels(renderedLabels(cs, nil))
 	_ = unstructured.SetNestedMap(u.Object, strategy, "spec", "strategy")
-	// The Gslb references the same host and the local Ingress/Service by name;
-	// the resolvedGeoTags follow from the healthy endpoints, which the gate
-	// controls.
-	_ = unstructured.SetNestedField(u.Object, g.Host, "spec", "ingress", "rules", "host")
+	// The Gslb's embedded Ingress spec routes the host to the local Service; the
+	// resolvedGeoTags follow from the healthy endpoints, which the gate controls.
+	// k8gb's schema takes rules as a list of Ingress rules with a backend.
+	rule := map[string]any{
+		"host": g.Host,
+		"http": map[string]any{
+			"paths": []any{map[string]any{
+				"path":     "/",
+				"pathType": "Prefix",
+				"backend": map[string]any{
+					"service": map[string]any{
+						"name": cs.Spec.Traffic.ServiceName,
+						"port": map[string]any{"number": int64(trafficPort(cs))},
+					},
+				},
+			}},
+		},
+	}
+	_ = unstructured.SetNestedSlice(u.Object, []any{rule}, "spec", "ingress", "rules")
 	return u
+}
+
+// trafficPort is the herd Service's first port, the one routes point at.
+func trafficPort(cs *api.CattleSet) int32 {
+	if t := cs.Spec.Traffic; t != nil && len(t.Ports) > 0 {
+		return t.Ports[0].Port
+	}
+	return 80
+}
+
+func trafficWorkName(cs *api.CattleSet) string { return manifestWorkName(cs) + "-traffic" }
+
+// buildTrafficManifestWork packs one site's optional traffic objects.
+func buildTrafficManifestWork(cs *api.CattleSet, cluster string, objs []client.Object) (*apiworkv1.ManifestWork, error) {
+	manifests := make([]apiworkv1.Manifest, 0, len(objs))
+	for _, obj := range objs {
+		u, err := toUnstructured(obj)
+		if err != nil {
+			return nil, err
+		}
+		manifests = append(manifests, apiworkv1.Manifest{RawExtension: rawOf(u)})
+	}
+	labels := renderedLabels(cs, &cluster)
+	labels[api.ManifestWorkClusterNameLabel] = cluster
+	return &apiworkv1.ManifestWork{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "work.open-cluster-management.io/v1", Kind: "ManifestWork"},
+		ObjectMeta: metav1.ObjectMeta{Name: trafficWorkName(cs), Namespace: cluster, Labels: labels},
+		Spec:       apiworkv1.ManifestWorkSpec{Workload: apiworkv1.ManifestsTemplate{Manifests: manifests}},
+	}, nil
 }

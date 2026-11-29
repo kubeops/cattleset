@@ -24,6 +24,7 @@ import (
 	"time"
 
 	api "kubeops.dev/cattleset/apis/apps/v1"
+	petsetapi "kubeops.dev/petset/apis/apps/v1"
 
 	apps "k8s.io/api/apps/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -35,6 +36,7 @@ import (
 	"k8s.io/klog/v2"
 	apiworkv1 "open-cluster-management.io/api/work/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -187,8 +189,80 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, coordCache cache.Cache) 
 		Owns(&core.Service{}).
 		Watches(&apiworkv1.ManifestWork{}, handler.EnqueueRequestsFromMapFunc(manifestWorkToCattleSet)).
 		WatchesRawSource(leases).
+		// A group's phase and active DC decide scale-down, rollout holds and the
+		// derived gate; a placement policy decides the sites. Without these
+		// watches a change waited for the requeue timer (up to 30 s).
+		Watches(&petsetapi.FailoverGroup{}, handler.EnqueueRequestsFromMapFunc(r.failoverGroupToCattleSets), builder.WithPredicates(failoverGroupPredicate())).
+		Watches(&petsetapi.PlacementPolicy{}, handler.EnqueueRequestsFromMapFunc(r.placementPolicyToCattleSets), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("cattleset").
 		Complete(r)
+}
+
+// failoverGroupPredicate passes what a herd decides from: the group's spec, its
+// phase and active DC, and whether members have reported at all. A member's
+// periodic observedAt refresh is not an event.
+func failoverGroupPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			o, ok1 := e.ObjectOld.(*petsetapi.FailoverGroup)
+			n, ok2 := e.ObjectNew.(*petsetapi.FailoverGroup)
+			if !ok1 || !ok2 {
+				return false
+			}
+			return o.Generation != n.Generation ||
+				o.Status.Phase != n.Status.Phase ||
+				o.Status.ActiveDC != n.Status.ActiveDC ||
+				len(o.Status.Members) != len(n.Status.Members)
+		},
+	}
+}
+
+// failoverGroupToCattleSets maps a FailoverGroup to the herds whose own group it
+// is, or which depend on it, as their last status recorded.
+func (r *Reconciler) failoverGroupToCattleSets(ctx context.Context, obj client.Object) []reconcile.Request {
+	list := &api.CattleSetList{}
+	if err := r.List(ctx, list); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		cs := &list.Items[i]
+		if usesGroup(cs, obj.GetName()) {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: cs.Namespace, Name: cs.Name}})
+		}
+	}
+	return reqs
+}
+
+func usesGroup(cs *api.CattleSet, group string) bool {
+	if !cs.IsDistributed() {
+		return false
+	}
+	if g := cs.Status.FailoverGroup; g != nil && g.Name == group {
+		return true
+	}
+	for _, d := range cs.Status.Dependencies {
+		if d.Group == group {
+			return true
+		}
+	}
+	return false
+}
+
+// placementPolicyToCattleSets maps a PlacementPolicy to the herds that name it.
+func (r *Reconciler) placementPolicyToCattleSets(ctx context.Context, obj client.Object) []reconcile.Request {
+	list := &api.CattleSetList{}
+	if err := r.List(ctx, list); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		cs := &list.Items[i]
+		if cs.IsDistributed() && cs.Spec.PodPlacementPolicy != nil && cs.Spec.PodPlacementPolicy.Name == obj.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: cs.Namespace, Name: cs.Name}})
+		}
+	}
+	return reqs
 }
 
 // isCoordLease reports whether a Lease is one dr-controlplane publishes.

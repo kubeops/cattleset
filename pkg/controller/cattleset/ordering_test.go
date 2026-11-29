@@ -218,6 +218,8 @@ func TestResolveOrdering(t *testing.T) {
 		"resolved":                   {[]client.Object{group("orders-app", []string{"pg-docs"}, self), group("pg-docs", nil, pgMember())}, "orders-app", "", 1},
 		"no dependsOn":               {[]client.Object{group("orders-app", nil, self)}, "orders-app", "", 0},
 		"app shares the data group":  {[]client.Object{group("pg-docs", nil, pgMember(), self)}, "pg-docs", ReasonAppSharesDataGroup, 0},
+		// PetSet is in the CattleSet API group but is a data tier.
+		"app shares a PetSet group": {[]client.Object{group("ps", nil, petsetapi.FailoverGroupMember{APIGroup: api.GroupName, Kind: "PetSet", Namespace: "db", Name: "ps"}, self)}, "ps", ReasonAppSharesDataGroup, 0},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
