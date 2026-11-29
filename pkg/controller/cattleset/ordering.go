@@ -57,6 +57,17 @@ type DepGroup struct {
 	Members  int
 }
 
+// foundDepGroups are the dependency groups that exist on the hub, in order.
+func foundDepGroups(ord Ordering) []DepGroup {
+	var out []DepGroup
+	for _, dg := range ord.DepGroups {
+		if dg.Found {
+			out = append(out, dg)
+		}
+	}
+	return out
+}
+
 // Ordering is the herd's FailoverGroup and what it depends on, as read from the
 // hub. Unresolved is empty only when everything the gate needs is known.
 type Ordering struct {
