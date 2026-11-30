@@ -36,6 +36,7 @@ import (
 
 	api "kubeops.dev/cattleset/apis/apps/v1"
 
+	"github.com/prometheus/client_golang/prometheus"
 	core "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -128,6 +129,8 @@ func (a *Agent) forget(key types.NamespacedName) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.grace, key)
+	gateAdmitted.DeletePartialMatch(prometheus.Labels{"namespace": key.Namespace, "service": key.Name})
+	gateEvaluatedTimestamp.DeleteLabelValues(key.Namespace, key.Name)
 }
 
 // managed reports whether the agent owns this Service's admission: it carries the
@@ -171,6 +174,13 @@ func (a *Agent) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, e
 
 	obs, app := a.observe(ctx, spec)
 	d := Evaluate(spec, obs, app, a.DC, wasAdmitted, a.graceFor(req.NamespacedName), now)
+	reason := d.Reason
+	if d.Admit {
+		reason = ReasonAdmitted
+	}
+	gateAdmitted.DeletePartialMatch(prometheus.Labels{"namespace": svc.Namespace, "service": svc.Name})
+	gateAdmitted.WithLabelValues(svc.Namespace, svc.Name, reason).Set(map[bool]float64{true: 1, false: 0}[d.Admit])
+	gateEvaluatedTimestamp.WithLabelValues(svc.Namespace, svc.Name).Set(float64(now.Unix()))
 
 	changed, err := a.apply(ctx, svc, d, spec, now)
 	if err != nil {
