@@ -19,6 +19,7 @@ package cattleset
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	api "kubeops.dev/cattleset/apis/apps/v1"
 
@@ -42,6 +43,11 @@ const (
 	feedbackAvailable = "availableReplicas"
 	feedbackAdmission = "admission"
 	feedbackHeartbeat = "admissionObservedAt"
+
+	feedbackReplicas           = "replicas"
+	feedbackObservedGeneration = "observedGeneration"
+	feedbackGeneration         = "generation"
+	feedbackSpokeRevision      = "revision"
 )
 
 // manifestWorkName is the per-CattleSet, per-cluster ManifestWork name. Its
@@ -167,8 +173,17 @@ func buildManifestWork(cs *api.CattleSet, site SiteDesired, objs []client.Object
 	}, nil
 }
 
+// mapKeyPath is the client-go jsonpath of one key of a string map, such as an
+// annotation or a label: the key's dots are escaped so they are not read as
+// path separators.
+func mapKeyPath(mapPath, key string) string {
+	return mapPath + "." + strings.ReplaceAll(key, ".", `\.`)
+}
+
 // deploymentFeedbackConfig projects the rendered Deployment's rollout aggregates
-// back to the hub via FeedbackRules.
+// back to the hub via FeedbackRules, together with what the spoke really runs:
+// the revision label and the generation, so a rollout is judged by the spoke's
+// Deployment and not by what the hub last wrote.
 func deploymentFeedbackConfig(dep *apps.Deployment) apiworkv1.ManifestConfigOption {
 	return apiworkv1.ManifestConfigOption{
 		ResourceIdentifier: apiworkv1.ResourceIdentifier{
@@ -183,7 +198,10 @@ func deploymentFeedbackConfig(dep *apps.Deployment) apiworkv1.ManifestConfigOpti
 				{Name: feedbackReady, Path: ".status.readyReplicas"},
 				{Name: feedbackUpdated, Path: ".status.updatedReplicas"},
 				{Name: feedbackAvailable, Path: ".status.availableReplicas"},
-				{Name: "observedGeneration", Path: ".status.observedGeneration"},
+				{Name: feedbackReplicas, Path: ".status.replicas"},
+				{Name: feedbackObservedGeneration, Path: ".status.observedGeneration"},
+				{Name: feedbackGeneration, Path: ".metadata.generation"},
+				{Name: feedbackSpokeRevision, Path: mapKeyPath(".metadata.labels", api.RevisionLabel)},
 			},
 		}},
 	}
@@ -202,13 +220,14 @@ func gatedServiceConfig(svc *core.Service) apiworkv1.ManifestConfigOption {
 		},
 		// The agent's admission and heartbeat annotations are scalars, so a JSONPath
 		// feedback rule can project them back to the hub (the selector, a map,
-		// cannot be). The bracketed key syntax is client-go jsonpath's; whether the
-		// work agent resolves it for an annotation key is a lab check.
+		// cannot be). The OCM work agent evaluates the path against the whole
+		// object with client-go jsonpath, which does not resolve the bracketed
+		// ['key'] form for a map key: the dots of the key must be escaped instead.
 		FeedbackRules: []apiworkv1.FeedbackRule{{
 			Type: apiworkv1.JSONPathsType,
 			JsonPaths: []apiworkv1.JsonPath{
-				{Name: feedbackAdmission, Path: ".metadata.annotations['" + api.AdmissionAnnotation + "']"},
-				{Name: feedbackHeartbeat, Path: ".metadata.annotations['" + api.AdmissionHeartbeatAnnotation + "']"},
+				{Name: feedbackAdmission, Path: mapKeyPath(".metadata.annotations", api.AdmissionAnnotation)},
+				{Name: feedbackHeartbeat, Path: mapKeyPath(".metadata.annotations", api.AdmissionHeartbeatAnnotation)},
 			},
 		}},
 		UpdateStrategy: &apiworkv1.UpdateStrategy{

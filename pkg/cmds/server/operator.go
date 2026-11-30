@@ -23,6 +23,7 @@ import (
 	"time"
 
 	api "kubeops.dev/cattleset/apis/apps/v1"
+	cattlesetctrl "kubeops.dev/cattleset/pkg/controller/cattleset"
 	gateagent "kubeops.dev/cattleset/pkg/controller/gate"
 	petsetapi "kubeops.dev/petset/apis/apps/v1"
 
@@ -96,6 +97,8 @@ type OperatorOptions struct {
 
 	// GateResync is how often the gate agent re-evaluates a Service.
 	GateResync time.Duration
+	// HeartbeatStaleAfter is how old a gate agent heartbeat may look on the hub.
+	HeartbeatStaleAfter time.Duration
 }
 
 func NewOperatorOptions() *OperatorOptions {
@@ -117,8 +120,9 @@ func NewOperatorOptions() *OperatorOptions {
 		EnableHTTP2:          false,
 		EnableHubController:  true,
 		// The agent is its own Deployment on each spoke, not part of the hub.
-		EnableGateAgent: false,
-		GateResync:      gateagent.DefaultResync,
+		EnableGateAgent:     false,
+		GateResync:          gateagent.DefaultResync,
+		HeartbeatStaleAfter: cattlesetctrl.DefaultHeartbeatStaleAfter,
 	}
 }
 
@@ -150,6 +154,7 @@ func (s *OperatorOptions) AddGoFlags(fs *flag.FlagSet) {
 	fs.StringVar(&s.CoordKubeconfig, "coord-kubeconfig", s.CoordKubeconfig, "Kubeconfig of the coordination control plane that serves the dc-failover Leases. Empty means the hub's own API server. Read only.")
 	fs.BoolVar(&s.ArbiterHub, "arbiter-hub", s.ArbiterHub, "This hub is an Arbiter DC and runs no workloads: warn when a non-distributed CattleSet is created on it.")
 	fs.DurationVar(&s.GateResync, "gate-resync", s.GateResync, "How often the gate agent re-evaluates a gated Service.")
+	fs.DurationVar(&s.HeartbeatStaleAfter, "gate-heartbeat-stale-after", s.HeartbeatStaleAfter, "How old a site's gate agent heartbeat may look on the hub before the agent is reported stale. Must exceed the OCM work agent's status sync period plus the agent's 20s heartbeat.")
 }
 
 func (s *OperatorOptions) AddFlags(fs *pflag.FlagSet) {
@@ -184,6 +189,7 @@ func (s *OperatorOptions) ApplyTo(cfg *OperatorConfig) error {
 	cfg.CoordKubeconfig = s.CoordKubeconfig
 	cfg.ArbiterHub = s.ArbiterHub
 	cfg.GateResync = s.GateResync
+	cfg.HeartbeatStaleAfter = s.HeartbeatStaleAfter
 
 	return nil
 }

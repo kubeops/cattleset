@@ -52,6 +52,9 @@ type LeaseObservation struct {
 	Fresh bool
 	// Expires is that deadline; zero when it cannot be established.
 	Expires time.Time
+	// Acquired is spec.acquireTime, when the current holder took the Lease; zero
+	// when it is not set.
+	Acquired time.Time
 	// Annotations are the Lease's annotations (follow-dc, handoff-to, ...).
 	Annotations map[string]string
 }
@@ -138,6 +141,9 @@ func (f *LeaseFollower) Lease(ctx context.Context, name string) LeaseObservation
 	if l.Spec.RenewTime != nil && l.Spec.LeaseDurationSeconds != nil {
 		o.Expires = l.Spec.RenewTime.Add(time.Duration(*l.Spec.LeaseDurationSeconds) * time.Second)
 		o.Fresh = f.now().Before(o.Expires)
+	}
+	if l.Spec.AcquireTime != nil {
+		o.Acquired = l.Spec.AcquireTime.Time
 	}
 	return o
 }

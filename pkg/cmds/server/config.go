@@ -78,6 +78,7 @@ type OperatorConfig struct {
 	CoordKubeconfig     string
 	ArbiterHub          bool
 	GateResync          time.Duration
+	HeartbeatStaleAfter time.Duration
 }
 
 // New returns a new CattleSet operator manager from the given config.
@@ -183,12 +184,13 @@ func (c *OperatorConfig) New(ctx context.Context) (manager.Manager, error) {
 			os.Exit(1)
 		}
 		if err = (&cattlesetctrl.Reconciler{
-			Client:           mgr.GetClient(),
-			Scheme:           mgr.GetScheme(),
-			Recorder:         mgr.GetEventRecorderFor("cattleset-controller"),
-			Reader:           mgr.GetAPIReader(),
-			Coord:            &cattlesetctrl.LeaseFollower{Reader: coordReader},
-			LocalClusterName: c.ClusterName,
+			Client:              mgr.GetClient(),
+			Scheme:              mgr.GetScheme(),
+			Recorder:            mgr.GetEventRecorderFor("cattleset-controller"),
+			Reader:              mgr.GetAPIReader(),
+			Coord:               &cattlesetctrl.LeaseFollower{Reader: coordReader},
+			LocalClusterName:    c.ClusterName,
+			HeartbeatStaleAfter: c.HeartbeatStaleAfter,
 		}).SetupWithManager(mgr, coordCache); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "CattleSet")
 			os.Exit(1)
