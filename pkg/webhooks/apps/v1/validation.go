@@ -351,6 +351,9 @@ func validateNonDistributed(cs *api.CattleSet, spec *field.Path) field.ErrorList
 	if len(cs.Spec.SyncResources) > 0 {
 		errs = append(errs, field.Forbidden(spec.Child("syncResources"), "syncResources is only allowed when distributed is true: a non-distributed herd runs in the namespace the objects are in"))
 	}
+	if cs.Spec.Autoscaling != nil {
+		errs = append(errs, field.Forbidden(spec.Child("autoscaling"), "autoscaling is only allowed when distributed is true: a non-distributed herd is one Deployment, which takes an HPA of its own"))
+	}
 	if cs.Spec.RolloutOnSyncChange {
 		errs = append(errs, field.Forbidden(spec.Child("rolloutOnSyncChange"), "rolloutOnSyncChange is only allowed when distributed is true: there is nothing to sync"))
 	}

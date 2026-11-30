@@ -24,6 +24,7 @@ import (
 	api "kubeops.dev/cattleset/apis/apps/v1"
 
 	apps "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	core "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
+	"k8s.io/utils/ptr"
 	apiworkv1 "open-cluster-management.io/api/work/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -108,6 +110,42 @@ func applyStrategicMerge(dep *apps.Deployment, patch []byte) (*apps.Deployment, 
 	return out, nil
 }
 
+// renderHPA renders a site's HorizontalPodAutoscaler. The floor is the site's
+// posture replica count and moves with it on a failover, so the new serving site
+// scales up to its share without the controller writing Deployment replicas.
+func renderHPA(cs *api.CattleSet, site SiteDesired) *autoscalingv2.HorizontalPodAutoscaler {
+	a := cs.Spec.Autoscaling
+	if a == nil || site.Replicas == 0 {
+		return nil
+	}
+	floor := site.Replicas
+	ceiling := a.MaxReplicas
+	if ceiling < floor {
+		ceiling = floor
+	}
+	metrics := a.Metrics
+	if len(metrics) == 0 {
+		metrics = []autoscalingv2.MetricSpec{{
+			Type: autoscalingv2.ResourceMetricSourceType,
+			Resource: &autoscalingv2.ResourceMetricSource{
+				Name:   core.ResourceCPU,
+				Target: autoscalingv2.MetricTarget{Type: autoscalingv2.UtilizationMetricType, AverageUtilization: ptr.To[int32](80)},
+			},
+		}}
+	}
+	return &autoscalingv2.HorizontalPodAutoscaler{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "autoscaling/v2", Kind: "HorizontalPodAutoscaler"},
+		ObjectMeta: metav1.ObjectMeta{Name: cs.Name, Namespace: cs.Namespace, Labels: renderedLabels(cs, &site.ClusterName)},
+		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+			ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: cs.Name},
+			MinReplicas:    &floor,
+			MaxReplicas:    ceiling,
+			Metrics:        metrics,
+			Behavior:       a.Behavior.DeepCopy(),
+		},
+	}
+}
+
 // zeroIntOrPercent reports whether a rollout bound is zero (0 or "0%").
 func zeroIntOrPercent(v intstr.IntOrString) bool {
 	if v.Type == intstr.Int {
@@ -161,6 +199,12 @@ func renderPDB(cs *api.CattleSet, site SiteDesired) *policyv1.PodDisruptionBudge
 func buildManifestWork(cs *api.CattleSet, site SiteDesired, objs []client.Object, gated bool) (*apiworkv1.ManifestWork, error) {
 	manifests := make([]apiworkv1.Manifest, 0, len(objs))
 	var configs []apiworkv1.ManifestConfigOption
+	autoscaled := false
+	for _, obj := range objs {
+		if _, ok := obj.(*autoscalingv2.HorizontalPodAutoscaler); ok {
+			autoscaled = true
+		}
+	}
 
 	for _, obj := range objs {
 		u, err := toUnstructured(obj)
@@ -173,7 +217,21 @@ func buildManifestWork(cs *api.CattleSet, site SiteDesired, objs []client.Object
 
 		switch typed := obj.(type) {
 		case *apps.Deployment:
-			configs = append(configs, deploymentFeedbackConfig(typed))
+			cfg := deploymentFeedbackConfig(typed)
+			if autoscaled {
+				// The autoscaler owns the Deployment's replicas once it exists: the
+				// work agent must not put the hub's count back on every resync.
+				cfg.UpdateStrategy = &apiworkv1.UpdateStrategy{
+					Type: apiworkv1.UpdateStrategyTypeServerSideApply,
+					ServerSideApply: &apiworkv1.ServerSideApplyConfig{
+						IgnoreFields: []apiworkv1.IgnoreField{{
+							Condition: apiworkv1.IgnoreFieldsConditionOnSpokePresent,
+							JSONPaths: []string{"$.spec.replicas"},
+						}},
+					},
+				}
+			}
+			configs = append(configs, cfg)
 		case *core.Service:
 			if _, hasTerm := typed.Spec.Selector[api.AdmittedSelectorKey]; gated && hasTerm {
 				configs = append(configs, gatedServiceConfig(typed))
