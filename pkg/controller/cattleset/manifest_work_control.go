@@ -48,6 +48,9 @@ const (
 	feedbackObservedGeneration = "observedGeneration"
 	feedbackGeneration         = "generation"
 	feedbackSpokeRevision      = "revision"
+	// feedbackProgressing is the reason of the spoke Deployment's Progressing
+	// condition, so a rollout that outlived progressDeadlineSeconds is visible.
+	feedbackProgressing = "progressingReason"
 )
 
 // manifestWorkName is the per-CattleSet, per-cluster ManifestWork name. Its
@@ -202,6 +205,7 @@ func deploymentFeedbackConfig(dep *apps.Deployment) apiworkv1.ManifestConfigOpti
 				{Name: feedbackObservedGeneration, Path: ".status.observedGeneration"},
 				{Name: feedbackGeneration, Path: ".metadata.generation"},
 				{Name: feedbackSpokeRevision, Path: mapKeyPath(".metadata.labels", api.RevisionLabel)},
+				{Name: feedbackProgressing, Path: `.status.conditions[?(@.type=="Progressing")].reason`},
 			},
 		}},
 	}
