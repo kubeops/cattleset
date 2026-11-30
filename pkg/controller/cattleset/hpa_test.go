@@ -88,7 +88,7 @@ func TestManifestWorkIgnoresReplicasWithAnHPA(t *testing.T) {
 			continue
 		}
 		u := c.UpdateStrategy
-		found = u != nil && u.Type == "ServerSideApply" && u.ServerSideApply != nil && len(u.ServerSideApply.IgnoreFields) == 1 &&
+		found = u != nil && u.Type == "ServerSideApply" && u.ServerSideApply != nil && u.ServerSideApply.Force && len(u.ServerSideApply.IgnoreFields) == 1 &&
 			u.ServerSideApply.IgnoreFields[0].Condition == "OnSpokePresent" && u.ServerSideApply.IgnoreFields[0].JSONPaths[0] == "$.spec.replicas"
 	}
 	if !found {

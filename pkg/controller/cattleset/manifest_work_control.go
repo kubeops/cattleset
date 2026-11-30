@@ -224,6 +224,12 @@ func buildManifestWork(cs *api.CattleSet, site SiteDesired, objs []client.Object
 				cfg.UpdateStrategy = &apiworkv1.UpdateStrategy{
 					Type: apiworkv1.UpdateStrategyTypeServerSideApply,
 					ServerSideApply: &apiworkv1.ServerSideApplyConfig{
+						// Force: turning autoscaling on or off switches the Deployment between
+						// a plain update and a server-side apply, both as the work agent. The
+						// second applier then conflicts with the first's ownership of fields
+						// that changed in between (the revision label), and without Force the
+						// apply fails and the rollout never reaches the site.
+						Force: true,
 						IgnoreFields: []apiworkv1.IgnoreField{{
 							Condition: apiworkv1.IgnoreFieldsConditionOnSpokePresent,
 							JSONPaths: []string{"$.spec.replicas"},
