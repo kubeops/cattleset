@@ -191,7 +191,7 @@ type CattleSetSpec struct {
 	// Allowed kinds: ConfigMap, Secret, ServiceAccount (image pull secrets are
 	// Secrets). Updates are copied; pods are not restarted.
 	// +optional
-	SyncResources []core.TypedLocalObjectReference `json:"syncResources,omitempty"`
+	SyncResources []CattleSyncRef `json:"syncResources,omitempty"`
 
 	// Gates is REMOVED. Which data tiers a herd depends on is declared by the
 	// FailoverGroup its placement policy references (dependsOn). Any CattleSet
@@ -424,6 +424,20 @@ type CattleService struct {
 	// LoadBalancerClass selects a load balancer implementation. LoadBalancer only.
 	// +optional
 	LoadBalancerClass *string `json:"loadBalancerClass,omitempty"`
+}
+
+// CattleSyncRef names one object in the CattleSet's namespace on the hub. It is
+// core's TypedLocalObjectReference with apiGroup optional: the core type has no
+// omitempty on apiGroup, so an entry written without it was stored as null,
+// which the CRD schema rejects, and every entry had to say apiGroup: "".
+type CattleSyncRef struct {
+	// APIGroup must be empty (the core group): only core kinds are synced.
+	// +optional
+	APIGroup *string `json:"apiGroup,omitempty"`
+	// Kind is ConfigMap, Secret or ServiceAccount.
+	Kind string `json:"kind"`
+	// Name is the object's name.
+	Name string `json:"name"`
 }
 
 type CattleDrain struct {

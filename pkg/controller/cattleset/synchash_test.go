@@ -32,7 +32,7 @@ import (
 func rollingHerd(h *harness) *api.CattleSet {
 	cs := h.cs()
 	cs.Spec.RolloutOnSyncChange = true
-	cs.Spec.SyncResources = []core.TypedLocalObjectReference{{Kind: "ConfigMap", Name: "orders-cfg"}, {Kind: "Secret", Name: "orders-db"}, {Kind: "ServiceAccount", Name: "orders"}}
+	cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "ConfigMap", Name: "orders-cfg"}, {Kind: "Secret", Name: "orders-db"}, {Kind: "ServiceAccount", Name: "orders"}}
 	if err := h.c.Update(context.Background(), cs); err != nil {
 		h.t.Fatal(err)
 	}

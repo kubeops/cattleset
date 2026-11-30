@@ -368,26 +368,25 @@ spec:
                   Secrets). Updates are copied; pods are not restarted.
                 items:
                   description: |-
-                    TypedLocalObjectReference contains enough information to let you locate the
-                    typed referenced object inside the same namespace.
+                    CattleSyncRef names one object in the CattleSet's namespace on the hub. It is
+                    core's TypedLocalObjectReference with apiGroup optional: the core type has no
+                    omitempty on apiGroup, so an entry written without it was stored as null,
+                    which the CRD schema rejects, and every entry had to say apiGroup: "".
                   properties:
                     apiGroup:
-                      description: |-
-                        APIGroup is the group for the resource being referenced.
-                        If APIGroup is not specified, the specified Kind must be in the core API group.
-                        For any other third-party types, APIGroup is required.
+                      description: 'APIGroup must be empty (the core group): only
+                        core kinds are synced.'
                       type: string
                     kind:
-                      description: Kind is the type of resource being referenced
+                      description: Kind is ConfigMap, Secret or ServiceAccount.
                       type: string
                     name:
-                      description: Name is the name of resource being referenced
+                      description: Name is the object's name.
                       type: string
                   required:
                   - kind
                   - name
                   type: object
-                  x-kubernetes-map-type: atomic
                 type: array
               template:
                 description: |-
