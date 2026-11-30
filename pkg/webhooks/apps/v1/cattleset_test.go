@@ -407,13 +407,13 @@ func TestValidateRules(t *testing.T) {
 		{"rolloutOnSyncChange with a ConfigMap is accepted", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
 			cs.Spec.RolloutOnSyncChange = true
-			cs.Spec.SyncResources = []core.TypedLocalObjectReference{{Kind: "ConfigMap", Name: "cfg"}}
+			cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "ConfigMap", Name: "cfg"}}
 			return cs
 		}, good, ""},
 		{"rolloutOnSyncChange with only a ServiceAccount is rejected", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
 			cs.Spec.RolloutOnSyncChange = true
-			cs.Spec.SyncResources = []core.TypedLocalObjectReference{{Kind: "ServiceAccount", Name: "sa"}}
+			cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "ServiceAccount", Name: "sa"}}
 			return cs
 		}, good, "no data to hash"},
 		{"rolloutOnSyncChange with nothing synced is rejected", func() *api.CattleSet {
@@ -620,32 +620,32 @@ func TestValidateRules(t *testing.T) {
 		// syncResources.
 		{"syncResources of the three kinds is accepted", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
-			cs.Spec.SyncResources = []core.TypedLocalObjectReference{{Kind: "ConfigMap", Name: "c"}, {Kind: "Secret", Name: "s"}, {Kind: "ServiceAccount", Name: "sa"}}
+			cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "ConfigMap", Name: "c"}, {Kind: "Secret", Name: "s"}, {Kind: "ServiceAccount", Name: "sa"}}
 			return cs
 		}, good, ""},
 		{"syncResources of another kind is rejected", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
-			cs.Spec.SyncResources = []core.TypedLocalObjectReference{{Kind: "Role", Name: "r"}}
+			cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "Role", Name: "r"}}
 			return cs
 		}, good, "Unsupported"},
 		{"syncResources with a group is rejected", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
-			cs.Spec.SyncResources = []core.TypedLocalObjectReference{{APIGroup: ptr.To("example.com"), Kind: "ConfigMap", Name: "c"}}
+			cs.Spec.SyncResources = []api.CattleSyncRef{{APIGroup: ptr.To("example.com"), Kind: "ConfigMap", Name: "c"}}
 			return cs
 		}, good, "core"},
 		{"duplicate syncResources are rejected", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
-			cs.Spec.SyncResources = []core.TypedLocalObjectReference{{Kind: "Secret", Name: "s"}, {Kind: "Secret", Name: "s"}}
+			cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "Secret", Name: "s"}, {Kind: "Secret", Name: "s"}}
 			return cs
 		}, good, "Duplicate"},
 		{"the same name in two kinds is fine", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
-			cs.Spec.SyncResources = []core.TypedLocalObjectReference{{Kind: "Secret", Name: "x"}, {Kind: "ConfigMap", Name: "x"}}
+			cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "Secret", Name: "x"}, {Kind: "ConfigMap", Name: "x"}}
 			return cs
 		}, good, ""},
 		{"syncResources on a non-distributed herd is rejected", func() *api.CattleSet {
 			cs := baseCattleSet()
-			cs.Spec.SyncResources = []core.TypedLocalObjectReference{{Kind: "Secret", Name: "s"}}
+			cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "Secret", Name: "s"}}
 			return cs
 		}, resolvedRefs{}, "only allowed when distributed"},
 		{"admission on a non-distributed herd is rejected", func() *api.CattleSet {
@@ -719,7 +719,7 @@ func TestWarnings(t *testing.T) {
 		}
 	}
 	// Listing them silences the warning; the default ServiceAccount never warns.
-	cs.Spec.SyncResources = []core.TypedLocalObjectReference{{Kind: "ServiceAccount", Name: "orders"}, {Kind: "Secret", Name: "regcred"}, {Kind: "ConfigMap", Name: "orders-cfg"}, {Kind: "Secret", Name: "orders-db"}}
+	cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "ServiceAccount", Name: "orders"}, {Kind: "Secret", Name: "regcred"}, {Kind: "ConfigMap", Name: "orders-cfg"}, {Kind: "Secret", Name: "orders-db"}}
 	if w := WarnCattleSet(cs, resolvedRefs{pp: policyWithGroup("orders-app", "dc-a", "dc-b"), group: dbGroup()}, false); has(w, "not listed in syncResources") {
 		t.Errorf("listed resources must not warn: %v", w)
 	}
