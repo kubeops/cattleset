@@ -139,6 +139,16 @@ func TestRenderPDBFollowsTheBudget(t *testing.T) {
 		t.Fatalf("strategy maxUnavailable not used: %+v", p.Spec)
 	}
 
+	// maxSurge-only rollouts set maxUnavailable to 0; a budget of 0 would block every drain.
+	zero, zeroPct := intstr.FromInt32(0), intstr.FromString("0%")
+	for _, z := range []intstr.IntOrString{zero, zeroPct} {
+		cs.Spec.Strategy.RollingUpdate = &apps.RollingUpdateDeployment{MaxUnavailable: &z}
+		if p := renderPDB(cs, site); p.Spec.MaxUnavailable == nil || p.Spec.MaxUnavailable.IntVal != 1 {
+			t.Fatalf("strategy maxUnavailable %s produced a budget of %+v, want 1", z.String(), p.Spec.MaxUnavailable)
+		}
+	}
+	cs.Spec.Strategy.RollingUpdate = &apps.RollingUpdateDeployment{MaxUnavailable: &two}
+
 	cs.Spec.DisruptionBudget = &api.CattleDisruptionBudget{MinAvailable: &pct}
 	p := renderPDB(cs, site)
 	if p.Spec.MinAvailable == nil || p.Spec.MinAvailable.StrVal != "50%" || p.Spec.MaxUnavailable != nil {
