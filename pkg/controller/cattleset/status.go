@@ -27,6 +27,7 @@ import (
 	apps "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // projectLocalStatus mirrors an owned Deployment's status aggregates into the
@@ -178,10 +179,16 @@ func (r *Reconciler) writeStatus(cs *api.CattleSet, f statusFacts) {
 		now := metav1.NewTime(f.now)
 		cs.Status.LastFailoverTime = &now
 		r.event(cs, "Normal", "PostureFlip", "primary DC "+priorHolder+" -> "+holder)
+		r.convergePending.Store(types.NamespacedName{Namespace: cs.Namespace, Name: cs.Name}, f.now)
 	}
-	if converged && cs.Status.LastFailoverTime != nil {
-		observeToConvergeSeconds.WithLabelValues(cs.Namespace, cs.Name).
-			Observe(f.now.Sub(cs.Status.LastFailoverTime.Time).Seconds())
+	// Observed once per flip, when the herd is converged after it. It used to be
+	// observed on every reconcile that found the herd converged, so its sum grew
+	// for as long as the herd stayed healthy. The pending flip lives in memory: a
+	// restart skips at worst one observation.
+	if converged {
+		if v, ok := r.convergePending.LoadAndDelete(types.NamespacedName{Namespace: cs.Namespace, Name: cs.Name}); ok {
+			observeToConvergeSeconds.WithLabelValues(cs.Namespace, cs.Name).Observe(f.now.Sub(v.(time.Time)).Seconds())
+		}
 	}
 
 	cs.Status.ObservedGeneration = cs.Generation
