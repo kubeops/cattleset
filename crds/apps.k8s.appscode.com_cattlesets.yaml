@@ -9164,6 +9164,53 @@ spec:
                       type: object
                     minItems: 1
                     type: array
+                  service:
+                    description: |-
+                      Service shapes the per-site Service beyond its ports: type, annotations,
+                      labels, session affinity. Unset renders a plain ClusterIP Service.
+                    properties:
+                      annotations:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          Annotations are copied onto the Service, for a cloud load balancer or a
+                          service mesh. Keys under apps.k8s.appscode.com/ and
+                          open-cluster-management.io/ belong to the controller and are rejected.
+                        type: object
+                      externalTrafficPolicy:
+                        description: ExternalTrafficPolicy is Cluster or Local, for
+                          NodePort and LoadBalancer.
+                        enum:
+                        - Cluster
+                        - Local
+                        type: string
+                      labels:
+                        additionalProperties:
+                          type: string
+                        description: Labels are copied onto the Service. The controller's
+                          own labels win.
+                        type: object
+                      loadBalancerClass:
+                        description: LoadBalancerClass selects a load balancer implementation.
+                          LoadBalancer only.
+                        type: string
+                      sessionAffinity:
+                        description: SessionAffinity is None (the default) or ClientIP.
+                        enum:
+                        - None
+                        - ClientIP
+                        type: string
+                      type:
+                        description: |-
+                          Type is ClusterIP (the default), NodePort or LoadBalancer. Each site gets
+                          its own Service, so a LoadBalancer is one per site. A closed site selects
+                          no pods, so its load balancer has no backend.
+                        enum:
+                        - ClusterIP
+                        - NodePort
+                        - LoadBalancer
+                        type: string
+                    type: object
                   serviceName:
                     description: |-
                       ServiceName is the per site Service (same name in every cluster)

@@ -18,6 +18,7 @@ package v1
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -171,6 +172,7 @@ func validateTraffic(cs *api.CattleSet, spec *field.Path) field.ErrorList {
 			seen[port.Name] = true
 		}
 	}
+	errs = append(errs, validateService(t, p.Child("service"))...)
 	// The Service selector is a plain label map: matchExpressions cannot be
 	// expressed in it and would be dropped silently, serving the wrong pods.
 	if cs.Spec.Selector != nil && len(cs.Spec.Selector.MatchExpressions) > 0 {
@@ -266,6 +268,55 @@ func validateDisruptionBudget(cs *api.CattleSet, spec *field.Path) field.ErrorLi
 		} else if v.Type == intstr.Int && v.IntVal < 0 {
 			errs = append(errs, field.Invalid(p.Child(name), v.String(), "must not be negative"))
 		}
+	}
+	return errs
+}
+
+// controllerOwnedPrefixes are the annotation and label key prefixes the
+// controller, the gate agent and the OCM work agent write on a Service.
+var controllerOwnedPrefixes = []string{"apps.k8s.appscode.com/", "open-cluster-management.io/"}
+
+// validateService keeps the Service template to what a user may own. A key under
+// a controller prefix would be overwritten or, worse, read by the gate agent or
+// the work agent as theirs.
+func validateService(t *api.CattleTraffic, p *field.Path) field.ErrorList {
+	s := t.Service
+	if s == nil {
+		return nil
+	}
+	var errs field.ErrorList
+	for _, m := range []struct {
+		name string
+		kv   map[string]string
+	}{{"annotations", s.Annotations}, {"labels", s.Labels}} {
+		keys := make([]string, 0, len(m.kv))
+		for k := range m.kv {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			for _, pre := range controllerOwnedPrefixes {
+				if strings.HasPrefix(k, pre) {
+					errs = append(errs, field.Forbidden(p.Child(m.name).Key(k), "keys under "+pre+" belong to the controller"))
+				}
+			}
+		}
+	}
+	switch s.Type {
+	case "", core.ServiceTypeClusterIP:
+		if s.ExternalTrafficPolicy != "" {
+			errs = append(errs, field.Forbidden(p.Child("externalTrafficPolicy"), "only for type NodePort or LoadBalancer"))
+		}
+		if s.LoadBalancerClass != nil {
+			errs = append(errs, field.Forbidden(p.Child("loadBalancerClass"), "only for type LoadBalancer"))
+		}
+	case core.ServiceTypeNodePort:
+		if s.LoadBalancerClass != nil {
+			errs = append(errs, field.Forbidden(p.Child("loadBalancerClass"), "only for type LoadBalancer"))
+		}
+	case core.ServiceTypeLoadBalancer:
+	default:
+		errs = append(errs, field.NotSupported(p.Child("type"), s.Type, []string{"ClusterIP", "NodePort", "LoadBalancer"}))
 	}
 	return errs
 }

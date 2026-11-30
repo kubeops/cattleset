@@ -265,6 +265,11 @@ type CattleTraffic struct {
 	// +kubebuilder:validation:MinItems=1
 	Ports []core.ServicePort `json:"ports"`
 
+	// Service shapes the per-site Service beyond its ports: type, annotations,
+	// labels, session affinity. Unset renders a plain ClusterIP Service.
+	// +optional
+	Service *CattleService `json:"service,omitempty"`
+
 	// Export is REMOVED: a stateless CattleSet does not use KubeSlice. Setting it
 	// is rejected by the webhook.
 	// +optional
@@ -373,6 +378,42 @@ type CattleDisruptionBudget struct {
 	// unavailable. Mutually exclusive with MinAvailable.
 	// +optional
 	MaxUnavailable *intstr.IntOrString `json:"maxUnavailable,omitempty"`
+}
+
+// CattleService shapes the Service every site renders. The selector, the ports
+// and the admission annotations stay the controller's: a gated Service is opened
+// and closed by the gate agent, so none of them can be set here.
+type CattleService struct {
+	// Type is ClusterIP (the default), NodePort or LoadBalancer. Each site gets
+	// its own Service, so a LoadBalancer is one per site. A closed site selects
+	// no pods, so its load balancer has no backend.
+	// +kubebuilder:validation:Enum=ClusterIP;NodePort;LoadBalancer
+	// +optional
+	Type core.ServiceType `json:"type,omitempty"`
+
+	// Annotations are copied onto the Service, for a cloud load balancer or a
+	// service mesh. Keys under apps.k8s.appscode.com/ and
+	// open-cluster-management.io/ belong to the controller and are rejected.
+	// +optional
+	Annotations map[string]string `json:"annotations,omitempty"`
+
+	// Labels are copied onto the Service. The controller's own labels win.
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+
+	// SessionAffinity is None (the default) or ClientIP.
+	// +kubebuilder:validation:Enum=None;ClientIP
+	// +optional
+	SessionAffinity core.ServiceAffinity `json:"sessionAffinity,omitempty"`
+
+	// ExternalTrafficPolicy is Cluster or Local, for NodePort and LoadBalancer.
+	// +kubebuilder:validation:Enum=Cluster;Local
+	// +optional
+	ExternalTrafficPolicy core.ServiceExternalTrafficPolicy `json:"externalTrafficPolicy,omitempty"`
+
+	// LoadBalancerClass selects a load balancer implementation. LoadBalancer only.
+	// +optional
+	LoadBalancerClass *string `json:"loadBalancerClass,omitempty"`
 }
 
 type CattleDrain struct {
