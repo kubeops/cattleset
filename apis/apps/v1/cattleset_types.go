@@ -169,6 +169,12 @@ type CattleSetSpec struct {
 	// +optional
 	Admission *CattleAdmission `json:"admission,omitempty"`
 
+	// DisruptionBudget tunes the PodDisruptionBudget rendered in every site.
+	// Unset, each site gets maxUnavailable from the rollout strategy (1 by
+	// default). Allowed only when distributed.
+	// +optional
+	DisruptionBudget *CattleDisruptionBudget `json:"disruptionBudget,omitempty"`
+
 	// SyncResources lists objects in this CattleSet's namespace on the hub that
 	// the pods need on every Member cluster. The controller copies them into a
 	// per-site ManifestWork (<herd>-deps), which also creates the namespace.
@@ -346,6 +352,27 @@ type CattleAdmission struct {
 	// Drain controls session draining when a site is revoked.
 	// +optional
 	Drain *CattleDrain `json:"drain,omitempty"`
+}
+
+// CattleDisruptionBudget shapes the per-site PodDisruptionBudget. The budget is
+// applied in each Member site against that site's own pods, so a percentage
+// follows the site's replica count (a standby with fewer replicas than the
+// serving site), and an absolute minAvailable larger than a site's replicas
+// blocks every voluntary eviction there.
+type CattleDisruptionBudget struct {
+	// Disabled renders no PodDisruptionBudget, for a user who supplies their own.
+	// +optional
+	Disabled bool `json:"disabled,omitempty"`
+
+	// MinAvailable is the number or percentage of a site's pods that must stay
+	// available. Mutually exclusive with MaxUnavailable.
+	// +optional
+	MinAvailable *intstr.IntOrString `json:"minAvailable,omitempty"`
+
+	// MaxUnavailable is the number or percentage of a site's pods that may be
+	// unavailable. Mutually exclusive with MinAvailable.
+	// +optional
+	MaxUnavailable *intstr.IntOrString `json:"maxUnavailable,omitempty"`
 }
 
 type CattleDrain struct {

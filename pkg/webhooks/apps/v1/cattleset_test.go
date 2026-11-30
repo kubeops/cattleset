@@ -403,6 +403,39 @@ func TestValidateRules(t *testing.T) {
 			return cs
 		}, good, "KubeSlice"},
 
+		// Per-site PodDisruptionBudget.
+		{"a minAvailable budget is accepted", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.DisruptionBudget = &api.CattleDisruptionBudget{MinAvailable: ptrIntOrStr("50%")}
+			return cs
+		}, good, ""},
+		{"minAvailable and maxUnavailable together are rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.DisruptionBudget = &api.CattleDisruptionBudget{MinAvailable: ptrIntOrStr(1), MaxUnavailable: ptrIntOrStr(1)}
+			return cs
+		}, good, "mutually exclusive"},
+		{"disabled with a bound is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.DisruptionBudget = &api.CattleDisruptionBudget{Disabled: true, MaxUnavailable: ptrIntOrStr(1)}
+			return cs
+		}, good, "cannot be combined"},
+		{"a malformed percentage is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.DisruptionBudget = &api.CattleDisruptionBudget{MaxUnavailable: ptrIntOrStr("lots")}
+			return cs
+		}, good, "percentage"},
+		{"a negative bound is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.DisruptionBudget = &api.CattleDisruptionBudget{MaxUnavailable: ptrIntOrStr(-1)}
+			return cs
+		}, good, "negative"},
+		{"a budget on a non-distributed herd is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Distributed, cs.Spec.Topology, cs.Spec.PodPlacementPolicy = false, nil, nil
+			cs.Spec.DisruptionBudget = &api.CattleDisruptionBudget{Disabled: true}
+			return cs
+		}, good, "only allowed when distributed"},
+
 		// Mode and group.
 		{
 			"Auto needs a failoverGroupRef", func() *api.CattleSet { return herd(api.CattleModeAuto) },
@@ -639,4 +672,15 @@ func TestWarnings(t *testing.T) {
 	if w := WarnCattleSet(baseCattleSet(), resolvedRefs{}, false); len(w) != 0 {
 		t.Errorf("no warning off the hub: %v", w)
 	}
+}
+
+func ptrIntOrStr[T int | string](v T) *intstr.IntOrString {
+	var x intstr.IntOrString
+	switch t := any(v).(type) {
+	case int:
+		x = intstr.FromInt32(int32(t))
+	case string:
+		x = intstr.FromString(t)
+	}
+	return &x
 }

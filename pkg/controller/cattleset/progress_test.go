@@ -26,6 +26,8 @@ import (
 	api "kubeops.dev/cattleset/apis/apps/v1"
 	"kubeops.dev/cattleset/pkg/controller/gate"
 
+	apps "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	apiworkv1 "open-cluster-management.io/api/work/v1"
 )
@@ -118,5 +120,37 @@ func TestReconcileReportsAFailedRollout(t *testing.T) {
 	}
 	if img := siteImage(t, h, "spoke-1"); img != "harbor.local/orders/api:1" {
 		t.Errorf("the serving site spoke-1 got the failed template (%s)", img)
+	}
+}
+
+func TestRenderPDBFollowsTheBudget(t *testing.T) {
+	site := SiteDesired{ClusterName: "spoke-1", Replicas: 3}
+	pct := intstr.FromString("50%")
+	two := intstr.FromInt32(2)
+
+	cs := distributedHerd()
+	if p := renderPDB(cs, site); p == nil || p.Spec.MaxUnavailable == nil || p.Spec.MaxUnavailable.IntVal != 1 || p.Spec.MinAvailable != nil {
+		t.Fatalf("default budget = %+v, want maxUnavailable 1", p)
+	}
+
+	cs.Spec.Strategy.RollingUpdate = &apps.RollingUpdateDeployment{MaxUnavailable: &two}
+	if p := renderPDB(cs, site); p.Spec.MaxUnavailable.IntVal != 2 {
+		t.Fatalf("strategy maxUnavailable not used: %+v", p.Spec)
+	}
+
+	cs.Spec.DisruptionBudget = &api.CattleDisruptionBudget{MinAvailable: &pct}
+	p := renderPDB(cs, site)
+	if p.Spec.MinAvailable == nil || p.Spec.MinAvailable.StrVal != "50%" || p.Spec.MaxUnavailable != nil {
+		t.Fatalf("minAvailable budget = %+v", p.Spec)
+	}
+
+	cs.Spec.DisruptionBudget = &api.CattleDisruptionBudget{Disabled: true}
+	if p := renderPDB(cs, site); p != nil {
+		t.Fatalf("a disabled budget still rendered a PodDisruptionBudget")
+	}
+
+	cs.Spec.DisruptionBudget = nil
+	if p := renderPDB(cs, SiteDesired{ClusterName: "spoke-2"}); p != nil {
+		t.Fatalf("a site with no replicas got a PodDisruptionBudget")
 	}
 }
