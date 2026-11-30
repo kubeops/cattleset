@@ -69,11 +69,23 @@ func TestFeedbackPathsResolveOnTheWorkAgent(t *testing.T) {
 
 	dep := map[string]any{
 		"metadata": map[string]any{"generation": int64(4), "labels": map[string]any{api.RevisionLabel: "abc123"}},
-		"status":   map[string]any{"observedGeneration": int64(4), "readyReplicas": int64(2), "updatedReplicas": int64(2), "availableReplicas": int64(2), "replicas": int64(2)},
+		"status": map[string]any{
+			"observedGeneration": int64(4), "readyReplicas": int64(2), "updatedReplicas": int64(2), "availableReplicas": int64(2), "replicas": int64(2),
+			"conditions": []any{map[string]any{"type": "Available", "reason": "MinimumReplicasAvailable"}, map[string]any{"type": "Progressing", "reason": "ProgressDeadlineExceeded"}},
+		},
 	}
 	for _, p := range deploymentFeedbackConfig(&apps.Deployment{}).FeedbackRules[0].JsonPaths {
 		if _, ok := resolve(t, p.Path, dep); !ok {
 			t.Errorf("deployment feedback %s (%s) did not resolve", p.Name, p.Path)
+		}
+	}
+	// The Progressing reason is the one of the Progressing condition, not of the first.
+	for _, p := range deploymentFeedbackConfig(&apps.Deployment{}).FeedbackRules[0].JsonPaths {
+		if p.Name != feedbackProgressing {
+			continue
+		}
+		if got, _ := resolve(t, p.Path, dep); got != "ProgressDeadlineExceeded" {
+			t.Errorf("%s = %v, want ProgressDeadlineExceeded", p.Name, got)
 		}
 	}
 }

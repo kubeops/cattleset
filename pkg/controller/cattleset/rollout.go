@@ -72,6 +72,28 @@ type rolloutSite struct {
 	Desired         int32
 	// Replicas is every pod the site's Deployment has, old revisions included.
 	Replicas int32
+	// ProgressReason is the reason of the spoke Deployment's Progressing
+	// condition. It is read only once the spoke has seen the current spec, so a
+	// failure of an earlier generation is never attributed to this one.
+	ProgressReason string
+}
+
+// reasonProgressDeadlineExceeded is what the Deployment controller sets when a
+// rollout made no progress within progressDeadlineSeconds.
+const reasonProgressDeadlineExceeded = "ProgressDeadlineExceeded"
+
+// rolloutFailedSites lists the sites whose rollout of the target revision ran
+// past its progress deadline, the way kubectl rollout status reports a failed
+// Deployment. A site that has converged is never failed.
+func rolloutFailedSites(sites []rolloutSite, maxUnavailable int32) []string {
+	var out []string
+	for _, s := range sites {
+		if s.ProgressReason == reasonProgressDeadlineExceeded && s.CurrentRevision == s.TargetRevision && !siteConverged(s, maxUnavailable) {
+			out = append(out, s.ClusterName)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // siteConverged reports whether a site has fully taken the target revision, the
