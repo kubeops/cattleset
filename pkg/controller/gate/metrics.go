@@ -28,6 +28,20 @@ var gateFlipsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Help: "Total write-path gate flips, by result (admitted or revoked).",
 }, []string{"namespace", "service", "result"})
 
+// gateAdmitted is the agent's own decision for a Service: 1 admitting, 0 closed.
+// The hub's view of it lags by the OCM feedback period; this one does not.
+var gateAdmitted = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+	Name: "cattleset_gate_admitted",
+	Help: "1 when this gate agent has the Service open to traffic, 0 when it has it closed.",
+}, []string{"namespace", "service", "reason"})
+
+// gateEvaluatedTimestamp is when the agent last evaluated a Service. A value that
+// stops advancing means no agent is running (the Service keeps its last state).
+var gateEvaluatedTimestamp = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+	Name: "cattleset_gate_last_evaluation_timestamp_seconds",
+	Help: "Unix time of this gate agent's last evaluation of the Service.",
+}, []string{"namespace", "service"})
+
 func init() {
-	metrics.Registry.MustRegister(gateFlipsTotal)
+	metrics.Registry.MustRegister(gateFlipsTotal, gateAdmitted, gateEvaluatedTimestamp)
 }

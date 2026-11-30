@@ -364,6 +364,7 @@ func (r *Reconciler) finalizeDistributed(ctx context.Context, cs *api.CattleSet)
 		return ctrl.Result{}, err
 	}
 	controllerutil.RemoveFinalizer(cs, api.CleanupFinalizer)
+	forgetHerdMetrics(cs.Namespace, cs.Name)
 	return ctrl.Result{}, client.IgnoreNotFound(r.Update(ctx, cs))
 }
 
