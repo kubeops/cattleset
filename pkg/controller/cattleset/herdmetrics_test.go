@@ -24,7 +24,9 @@ import (
 	"kubeops.dev/cattleset/pkg/controller/gate"
 	petsetapi "kubeops.dev/petset/apis/apps/v1"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -101,5 +103,46 @@ func TestReconcilePublishesMetrics(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(siteAdmitted.WithLabelValues(cs.Namespace, cs.Name, "spoke-2")); got != 0 {
 		t.Errorf("spoke-2 admitted = %v, want 0", got)
+	}
+}
+
+// Time-to-converge is observed once per flip. It used to be observed on every
+// reconcile that found the herd converged, so its sum grew without bound.
+func TestConvergeSecondsObservedOncePerFlip(t *testing.T) {
+	h := steady(t)
+	count := func() uint64 {
+		cs := h.cs()
+		m := &dto.Metric{}
+		if err := observeToConvergeSeconds.WithLabelValues(cs.Namespace, cs.Name).(prometheus.Metric).Write(m); err != nil {
+			t.Fatal(err)
+		}
+		return m.GetHistogram().GetSampleCount()
+	}
+	h.siteUp("spoke-1", siteState{available: 6, admission: gate.ReasonAdmitted, beat: h.now.Add(-5 * time.Second)})
+	h.siteUp("spoke-2", siteState{available: 6, admission: gate.ReasonNotActiveHere, beat: h.now.Add(-5 * time.Second)})
+	h.reconcile()
+
+	// A realized flip: the Lease moves, the herd takes a reconcile or two to converge.
+	h.now = h.now.Add(time.Minute)
+	h.leaseHeld("primary-dc-orders-app", "spoke-2")
+	h.setDepActive("spoke-2")
+	h.siteUp("spoke-1", siteState{available: 6, admission: gate.ReasonNotActiveHere, beat: h.now.Add(-5 * time.Second)})
+	h.siteUp("spoke-2", siteState{available: 6, admission: gate.ReasonAdmitted, beat: h.now.Add(-5 * time.Second)})
+	for i := 0; i < 4 && count() == 0; i++ {
+		h.now = h.now.Add(5 * time.Second)
+		h.siteUp("spoke-1", siteState{available: 6, admission: gate.ReasonNotActiveHere, beat: h.now.Add(-5 * time.Second)})
+		h.siteUp("spoke-2", siteState{available: 6, admission: gate.ReasonAdmitted, beat: h.now.Add(-5 * time.Second)})
+		h.reconcile()
+	}
+	after := count()
+	if h.cs().Status.LastFailoverTime == nil || after == 0 {
+		t.Fatalf("the flip was not observed: lastFailover=%v count=%d", h.cs().Status.LastFailoverTime, after)
+	}
+	for i := 0; i < 5; i++ {
+		h.now = h.now.Add(10 * time.Second)
+		h.reconcile()
+	}
+	if got := count(); got != after {
+		t.Fatalf("converge time observed %d more times while nothing changed", got-after)
 	}
 }
