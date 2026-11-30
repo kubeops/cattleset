@@ -108,8 +108,20 @@ func applyStrategicMerge(dep *apps.Deployment, patch []byte) (*apps.Deployment, 
 	return out, nil
 }
 
+// zeroIntOrPercent reports whether a rollout bound is zero (0 or "0%").
+func zeroIntOrPercent(v intstr.IntOrString) bool {
+	if v.Type == intstr.Int {
+		return v.IntVal == 0
+	}
+	return strings.TrimSuffix(v.StrVal, "%") == "0"
+}
+
 // renderPDB renders a per-site PodDisruptionBudget from the site's desired count
 // and the strategy's maxUnavailable, so availability math is bounded per site.
+// A strategy maxUnavailable of zero (maxSurge only, a common production setting
+// that never lowers capacity while rolling) is not copied: a budget that allows
+// no disruption would block every node drain on the site for good, so the
+// default budget then allows one.
 func renderPDB(cs *api.CattleSet, site SiteDesired) *policyv1.PodDisruptionBudget {
 	if site.Replicas == 0 {
 		return nil
@@ -126,7 +138,7 @@ func renderPDB(cs *api.CattleSet, site SiteDesired) *policyv1.PodDisruptionBudge
 		spec.MaxUnavailable = &v
 	default:
 		maxUnavailable := intstr.FromInt32(1)
-		if ru := cs.Spec.Strategy.RollingUpdate; ru != nil && ru.MaxUnavailable != nil {
+		if ru := cs.Spec.Strategy.RollingUpdate; ru != nil && ru.MaxUnavailable != nil && !zeroIntOrPercent(*ru.MaxUnavailable) {
 			maxUnavailable = *ru.MaxUnavailable
 		}
 		spec.MaxUnavailable = &maxUnavailable
