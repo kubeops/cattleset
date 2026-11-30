@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"time"
 
 	api "kubeops.dev/cattleset/apis/apps/v1"
@@ -97,6 +98,13 @@ type OperatorOptions struct {
 
 	// GateResync is how often the gate agent re-evaluates a Service.
 	GateResync time.Duration
+
+	// LeaderElectionLeaseDuration, LeaderElectionRenewDeadline and
+	// LeaderElectionRetryPeriod time the leader election. Zero means the role's
+	// default: see LeaderElectionTimings.
+	LeaderElectionLeaseDuration time.Duration
+	LeaderElectionRenewDeadline time.Duration
+	LeaderElectionRetryPeriod   time.Duration
 	// HeartbeatStaleAfter is how old a gate agent heartbeat may look on the hub.
 	HeartbeatStaleAfter time.Duration
 }
@@ -153,6 +161,9 @@ func (s *OperatorOptions) AddGoFlags(fs *flag.FlagSet) {
 	fs.StringVar(&s.ClusterName, "cluster-name", s.ClusterName, "The OCM managed cluster name of the cluster the hub controller runs in. When it is not a Member of a herd, its hub-local workload is retired instead of adopted.")
 	fs.StringVar(&s.CoordKubeconfig, "coord-kubeconfig", s.CoordKubeconfig, "Kubeconfig of the coordination control plane that serves the dc-failover Leases. Empty means the hub's own API server. Read only.")
 	fs.BoolVar(&s.ArbiterHub, "arbiter-hub", s.ArbiterHub, "This hub is an Arbiter DC and runs no workloads: warn when a non-distributed CattleSet is created on it.")
+	fs.DurationVar(&s.LeaderElectionLeaseDuration, "leader-election-lease-duration", s.LeaderElectionLeaseDuration, "How long a leader's lease stays valid without renewal, so how long a replacement waits when the leader dies without releasing it. Zero: 15s, or 6s for a gate agent only.")
+	fs.DurationVar(&s.LeaderElectionRenewDeadline, "leader-election-renew-deadline", s.LeaderElectionRenewDeadline, "How long the leader keeps trying to renew before it gives up leadership. Zero: 10s, or 4s for a gate agent only.")
+	fs.DurationVar(&s.LeaderElectionRetryPeriod, "leader-election-retry-period", s.LeaderElectionRetryPeriod, "How often a candidate tries to acquire or renew the lease. Zero: 2s, or 1s for a gate agent only.")
 	fs.DurationVar(&s.GateResync, "gate-resync", s.GateResync, "How often the gate agent re-evaluates a gated Service.")
 	fs.DurationVar(&s.HeartbeatStaleAfter, "gate-heartbeat-stale-after", s.HeartbeatStaleAfter, "How old a site's gate agent heartbeat may look on the hub before the agent is reported stale. Must exceed the OCM work agent's status sync period plus the agent's 20s heartbeat.")
 }
@@ -189,6 +200,7 @@ func (s *OperatorOptions) ApplyTo(cfg *OperatorConfig) error {
 	cfg.CoordKubeconfig = s.CoordKubeconfig
 	cfg.ArbiterHub = s.ArbiterHub
 	cfg.GateResync = s.GateResync
+	cfg.LeaderElectionLeaseDuration, cfg.LeaderElectionRenewDeadline, cfg.LeaderElectionRetryPeriod = s.LeaderElectionTimings()
 	cfg.HeartbeatStaleAfter = s.HeartbeatStaleAfter
 
 	return nil
@@ -204,7 +216,46 @@ func (s *OperatorOptions) Validate() []error {
 		// against the empty string and never admit; refuse to start instead.
 		errs = append(errs, errors.New("--dc-name is required with --gate-agent"))
 	}
+	if s.EnableLeaderElection {
+		lease, renew, retry := s.LeaderElectionTimings()
+		// client-go refuses to start a leader election that breaks these bounds,
+		// which would crash the pod at startup instead of naming the flag.
+		switch {
+		case lease <= renew:
+			errs = append(errs, fmt.Errorf("--leader-election-lease-duration (%s) must exceed --leader-election-renew-deadline (%s)", lease, renew))
+		case float64(renew) <= leaderElectionJitter*float64(retry):
+			errs = append(errs, fmt.Errorf("--leader-election-renew-deadline (%s) must exceed %.1f times --leader-election-retry-period (%s)", renew, leaderElectionJitter, retry))
+		}
+	}
 	return errs
+}
+
+// leaderElectionJitter is client-go's JitterFactor: the renew deadline must
+// exceed the retry period times this.
+const leaderElectionJitter = 1.2
+
+// LeaderElectionTimings resolves the leader election timings. The gate agent
+// runs alone on a spoke and, when its leader dies with the node, a stale lease is
+// the time the site stays in whatever admission state it was left in: every
+// second of lease is a second a restarted spoke can keep admitting traffic the
+// database no longer allows. So a gate-agent-only process defaults to a 6 s lease
+// instead of controller-runtime's 15 s. The hub controller, and a combined
+// process, keep the controller-runtime defaults. A value set by flag always wins.
+func (s *OperatorOptions) LeaderElectionTimings() (lease, renew, retry time.Duration) {
+	lease, renew, retry = 15*time.Second, 10*time.Second, 2*time.Second
+	if s.EnableGateAgent && !s.EnableHubController {
+		lease, renew, retry = 6*time.Second, 4*time.Second, 1*time.Second
+	}
+	if s.LeaderElectionLeaseDuration > 0 {
+		lease = s.LeaderElectionLeaseDuration
+	}
+	if s.LeaderElectionRenewDeadline > 0 {
+		renew = s.LeaderElectionRenewDeadline
+	}
+	if s.LeaderElectionRetryPeriod > 0 {
+		retry = s.LeaderElectionRetryPeriod
+	}
+	return lease, renew, retry
 }
 
 func (s *OperatorOptions) Complete() error {

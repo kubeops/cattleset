@@ -600,6 +600,7 @@ func (r *Reconciler) gatherRolloutSites(cs *api.CattleSet, sites []SiteDesired, 
 		}
 		if fb := v.Feedback; fb.generation > 0 && fb.observedGeneration >= fb.generation {
 			rs.CurrentRevision = fb.spokeRevision
+			rs.ProgressReason = fb.progressing
 		}
 		out = append(out, rs)
 	}
@@ -616,7 +617,9 @@ type siteFeedback struct {
 	// spokeRevision, generation and observedGeneration are read from the spoke's
 	// Deployment: the revision it carries and whether its controller has seen
 	// its latest spec. Only these say what the site really runs.
-	spokeRevision                  string
+	spokeRevision string
+	// progressing is the reason of the spoke Deployment's Progressing condition.
+	progressing                    string
 	generation, observedGeneration int64
 	// admission and heartbeat are the gate agent's scalar annotations, projected
 	// back by a JSONPath feedback rule on the Service.
@@ -663,6 +666,8 @@ func readFeedbackFromMW(mw *apiworkv1.ManifestWork) siteFeedback {
 				switch v.Name {
 				case feedbackSpokeRevision:
 					fb.spokeRevision = *v.Value.String
+				case feedbackProgressing:
+					fb.progressing = *v.Value.String
 				case feedbackAdmission:
 					fb.admission = *v.Value.String
 				case feedbackHeartbeat:
