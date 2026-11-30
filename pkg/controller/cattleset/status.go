@@ -314,6 +314,19 @@ func (r *Reconciler) writeStatus(cs *api.CattleSet, f statusFacts) {
 		setCond(cs, f.now, api.ConditionDependenciesSynced, applied, ifElse(applied, "Synced", "NotApplied"), "")
 	}
 
+	var sick []string
+	for _, site := range f.sites {
+		if v := f.views[site.ClusterName]; site.Role == petsetapi.DCRoleMember && !v.Healthy && v.WhyUnhealthy != "" {
+			sick = append(sick, site.ClusterName+": "+v.WhyUnhealthy)
+		}
+	}
+	sort.Strings(sick)
+	if len(sick) == 0 {
+		setCond(cs, f.now, api.ConditionSitesHealthy, true, "AllHealthy", "")
+	} else {
+		setCond(cs, f.now, api.ConditionSitesHealthy, false, "SiteUnhealthy", strings.Join(sick, "; "))
+	}
+
 	recordHerdMetrics(cs, f.now, f.rolloutHold, len(lagging))
 }
 

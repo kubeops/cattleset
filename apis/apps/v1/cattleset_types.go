@@ -569,6 +569,11 @@ const (
 	// ConditionDependenciesSynced is true when every syncResources entry exists
 	// on the hub and is applied on every Member.
 	ConditionDependenciesSynced = "DependenciesSynced"
+
+	// ConditionSitesHealthy is True when every Member site is healthy: its DC's
+	// health Lease is alive and its ManifestWork is applied and available. When it
+	// is False the message names each unhealthy site and why.
+	ConditionSitesHealthy = "SitesHealthy"
 )
 
 type CattlePosture string

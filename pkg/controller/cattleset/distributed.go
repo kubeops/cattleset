@@ -18,6 +18,7 @@ package cattleset
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"time"
 
@@ -93,8 +94,10 @@ type siteView struct {
 	AdmissionReason string
 	HeartbeatStale  bool
 	DepsApplied     bool
-	ManifestWork    *apiworkv1.ManifestWork
-	depsWork        *apiworkv1.ManifestWork
+	// WhyUnhealthy says what keeps the site from being healthy, or "" when it is.
+	WhyUnhealthy string
+	ManifestWork *apiworkv1.ManifestWork
+	depsWork     *apiworkv1.ManifestWork
 }
 
 // reconcileDistributed renders one ManifestWork per Member site, decides capacity
@@ -537,6 +540,29 @@ func (r *Reconciler) maxUnavailableOf(cs *api.CattleSet) int32 {
 	return 1
 }
 
+// whyUnhealthy names the first thing that keeps a site from being healthy. An
+// expired DC health Lease is the one a person cannot see from the herd: the DC may
+// be running, with its clock behind the hub's, so the age is part of the message.
+func whyUnhealthy(v siteView, hl LeaseObservation, applied, available, healthOK bool, now time.Time) string {
+	switch {
+	case !healthOK && v.Health == HealthDead:
+		age := ""
+		if !hl.Expires.IsZero() && now.After(hl.Expires) {
+			age = fmt.Sprintf(" %s ago", now.Sub(hl.Expires).Round(time.Second))
+		}
+		return "the DC's health Lease expired" + age + " (the DC stopped renewing it; if it is running, check that its clock matches the hub's)"
+	case !healthOK:
+		return "the DC has no health Lease"
+	case v.ManifestWork == nil:
+		return "no ManifestWork on the hub for the site"
+	case !applied:
+		return "the ManifestWork is not applied (the OCM work agent has not reported it)"
+	case !available:
+		return "the ManifestWork's resources are not available"
+	}
+	return "unknown"
+}
+
 // readSiteViews reads each Member's two ManifestWorks and derives health and
 // admission. A site is healthy only if its DC's health Lease is alive, and its
 // ManifestWork is Applied and Available. An unhealthy site reports zero: feedback
@@ -562,6 +588,9 @@ func (r *Reconciler) readSiteViews(ctx context.Context, cs *api.CattleSet, membe
 		applied := mw.Name != "" && meta.IsStatusConditionTrue(mw.Status.Conditions, apiworkv1.WorkApplied)
 		available := mw.Name != "" && meta.IsStatusConditionTrue(mw.Status.Conditions, apiworkv1.WorkAvailable)
 		v.Healthy = v.ManifestWork != nil && applied && available && healthOK
+		if !v.Healthy {
+			v.WhyUnhealthy = whyUnhealthy(v, health[c], applied, available, healthOK, now)
+		}
 
 		if v.ManifestWork != nil {
 			fb := readFeedbackFromMW(v.ManifestWork)

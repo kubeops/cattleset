@@ -17,6 +17,7 @@ limitations under the License.
 package cattleset
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -144,5 +145,32 @@ func TestConvergeSecondsObservedOncePerFlip(t *testing.T) {
 	}
 	if got := count(); got != after {
 		t.Fatalf("converge time observed %d more times while nothing changed", got-after)
+	}
+}
+
+// An unhealthy site says why: a DC whose health Lease expired is named with how long
+// ago, since the DC may be running with a clock behind the hub's.
+func TestSitesHealthyConditionNamesTheReason(t *testing.T) {
+	h := steady(t)
+	h.siteUp("spoke-1", siteState{available: 6, admission: gate.ReasonAdmitted, beat: h.now.Add(-5 * time.Second)})
+	h.siteUp("spoke-2", siteState{available: 3, admission: gate.ReasonNotActiveHere, beat: h.now.Add(-5 * time.Second)})
+	h.reconcile()
+	if c := h.cond(api.ConditionSitesHealthy); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("all sites healthy: %+v", c)
+	}
+
+	h.dcDead("spoke-2")
+	h.reconcile()
+	c := h.cond(api.ConditionSitesHealthy)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "SiteUnhealthy" {
+		t.Fatalf("a dead DC: %+v", c)
+	}
+	for _, want := range []string{"spoke-2", "health Lease expired", "ago", "clock"} {
+		if !strings.Contains(c.Message, want) {
+			t.Errorf("message %q does not mention %q", c.Message, want)
+		}
+	}
+	if strings.Contains(c.Message, "spoke-1") {
+		t.Errorf("a healthy site is named: %q", c.Message)
 	}
 }
