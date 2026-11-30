@@ -208,7 +208,7 @@ Warns, without rejecting: a FailoverGroup that does not exist yet (the Service s
 
 ## 13. Networking
 
-Endpoint admission is the base layer: it composes with a GSLB health check, with route health injection for anycast, and with a mesh's endpoint discovery. The application layer owns whether a DC may receive traffic and publishes that state; it does not own the steering mechanism. `traffic.network` and `traffic.signal` are reserved placeholders and only `None` is accepted. Cross-DC application-to-application traffic is not provided: a tier and everything it calls synchronously are admitted in the same DC.
+Endpoint admission is the base layer: it composes with a GSLB health check, with route health injection for anycast, and with a mesh's endpoint discovery. The application layer owns whether a DC may receive traffic and publishes that state; it does not own the steering mechanism. `traffic.network` and `traffic.signal` are reserved placeholders and only `None` is accepted. `traffic.service` shapes the Service each site renders: `type` (ClusterIP, NodePort or LoadBalancer; each site gets its own, and a closed site's load balancer has no backend), `annotations` and `labels` (for a cloud load balancer or a mesh), `sessionAffinity`, `externalTrafficPolicy` and `loadBalancerClass`. The selector, the ports and the admission annotations stay with the controller and the gate agent, so the webhook rejects annotation and label keys under `apps.k8s.appscode.com/` and `open-cluster-management.io/`. A headless Service and a second Service (metrics, for example) are not provided. Cross-DC application-to-application traffic is not provided: a tier and everything it calls synchronously are admitted in the same DC.
 
 ## 14. What is verified, and what is not
 

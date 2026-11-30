@@ -403,6 +403,45 @@ func TestValidateRules(t *testing.T) {
 			return cs
 		}, good, "KubeSlice"},
 
+		// Service template.
+		{"a LoadBalancer template is accepted", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), Service: &api.CattleService{
+				Type: "LoadBalancer", Annotations: map[string]string{"cloud/lb": "nlb"}, ExternalTrafficPolicy: "Local",
+			}}
+			return cs
+		}, good, ""},
+		{"a controller annotation key is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), Service: &api.CattleService{
+				Annotations: map[string]string{"apps.k8s.appscode.com/admission": "Admitted"},
+			}}
+			return cs
+		}, good, "belong to the controller"},
+		{"an OCM label key is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), Service: &api.CattleService{
+				Labels: map[string]string{"open-cluster-management.io/x": "y"},
+			}}
+			return cs
+		}, good, "belong to the controller"},
+		{"externalTrafficPolicy on a ClusterIP Service is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), Service: &api.CattleService{ExternalTrafficPolicy: "Local"}}
+			return cs
+		}, good, "NodePort or LoadBalancer"},
+		{"loadBalancerClass on a NodePort Service is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			c := "x"
+			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), Service: &api.CattleService{Type: "NodePort", LoadBalancerClass: &c}}
+			return cs
+		}, good, "only for type LoadBalancer"},
+		{"ExternalName is not supported", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), Service: &api.CattleService{Type: "ExternalName"}}
+			return cs
+		}, good, "Unsupported value"},
+
 		// Per-site PodDisruptionBudget.
 		{"a minAvailable budget is accepted", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
