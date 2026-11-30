@@ -112,6 +112,15 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 		}
 	}
 
+	// A herd that rolls on a synced change carries the hash of its synced data on
+	// its pod template. It is stamped on this reconcile's copy only: the status
+	// write below goes to the status subresource, so the stored spec is untouched.
+	if cs.Spec.RolloutOnSyncChange {
+		if err := r.stampSyncHash(ctx, cs); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	pp, err := r.resolvePlacementPolicy(ctx, cs)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -231,14 +240,22 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 		}
 		v := views[site.ClusterName]
 		// Dependencies first: the workload cannot start without them.
-		if res, err := r.applyDeps(ctx, cs, site.ClusterName, v.depsWork); err != nil {
+		allowUpdate := plan[site.ClusterName]
+		res, err := r.applyDeps(ctx, cs, site.ClusterName, v.depsWork)
+		if err != nil {
 			depsErr = err
 		} else {
 			for _, m := range res.Missing {
 				missing[m] = true
 			}
 		}
-		if err := r.applySiteManifestWork(ctx, cs, site, d.Gate, d.Mode, primaryDC, plan[site.ClusterName]); err != nil {
+		// A herd that rolls on a synced change must not start new pods before the
+		// spoke has applied the copies they will read: the template waits, like
+		// any held rollout, until the work agent reports the current generation.
+		if cs.Spec.RolloutOnSyncChange && allowUpdate && (err != nil || !depsCurrent(res.Work)) {
+			allowUpdate = false
+		}
+		if err := r.applySiteManifestWork(ctx, cs, site, d.Gate, d.Mode, primaryDC, allowUpdate); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -472,7 +489,11 @@ func (r *Reconciler) applyDeps(ctx context.Context, cs *api.CattleSet, cluster s
 	if err != nil {
 		return res, err
 	}
-	return res, r.Patch(ctx, mw, client.Apply, client.FieldOwner(api.FieldManager), client.ForceOwnership)
+	if err := r.Patch(ctx, mw, client.Apply, client.FieldOwner(api.FieldManager), client.ForceOwnership); err != nil {
+		return res, err
+	}
+	res.Work = mw
+	return res, nil
 }
 
 // siteDeployment renders the site's Deployment. When a rollout is holding this

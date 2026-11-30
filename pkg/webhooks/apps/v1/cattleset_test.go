@@ -403,6 +403,31 @@ func TestValidateRules(t *testing.T) {
 			return cs
 		}, good, "KubeSlice"},
 
+		// Rolling on a synced change.
+		{"rolloutOnSyncChange with a ConfigMap is accepted", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.RolloutOnSyncChange = true
+			cs.Spec.SyncResources = []core.TypedLocalObjectReference{{Kind: "ConfigMap", Name: "cfg"}}
+			return cs
+		}, good, ""},
+		{"rolloutOnSyncChange with only a ServiceAccount is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.RolloutOnSyncChange = true
+			cs.Spec.SyncResources = []core.TypedLocalObjectReference{{Kind: "ServiceAccount", Name: "sa"}}
+			return cs
+		}, good, "no data to hash"},
+		{"rolloutOnSyncChange with nothing synced is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.RolloutOnSyncChange = true
+			return cs
+		}, good, "ConfigMap or Secret"},
+		{"rolloutOnSyncChange on a non-distributed herd is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Distributed, cs.Spec.Topology, cs.Spec.PodPlacementPolicy = false, nil, nil
+			cs.Spec.RolloutOnSyncChange = true
+			return cs
+		}, good, "only allowed when distributed"},
+
 		// Service template.
 		{"a LoadBalancer template is accepted", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)

@@ -224,6 +224,16 @@ spec:
                   rendered Deployment. Defaults to 10.
                 format: int32
                 type: integer
+              rolloutOnSyncChange:
+                description: |-
+                  RolloutOnSyncChange makes a change to a synced ConfigMap or Secret roll the
+                  pods, the way a checksum annotation does in a Helm chart. The controller
+                  hashes the data of every synced ConfigMap and Secret, stamps the hash on
+                  the pod template (apps.k8s.appscode.com/sync-hash) and so rolls the sites in
+                  the usual order, each site only after its own copies are applied. Off by
+                  default: updated copies are applied and pods are not restarted. Requires
+                  distributed and a ConfigMap or Secret in syncResources.
+                type: boolean
               rolloutOrder:
                 description: |-
                   RolloutOrder sequences the sites during a template change:
