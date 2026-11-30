@@ -73,18 +73,40 @@ func renderService(cs *api.CattleSet, spec *gate.GateSpec) (*core.Service, error
 	for i := range cs.Spec.Traffic.Ports {
 		cs.Spec.Traffic.Ports[i].DeepCopyInto(&ports[i])
 	}
+	labels := renderedLabels(cs, nil)
+	svcSpec := core.ServiceSpec{Selector: selector, Ports: ports}
+	if t := cs.Spec.Traffic.Service; t != nil {
+		// The user's keys first: the controller's labels and annotations, which
+		// the webhook keeps out of the template, are written over them.
+		for k, v := range t.Labels {
+			if _, taken := labels[k]; !taken {
+				labels[k] = v
+			}
+		}
+		if len(t.Annotations) > 0 {
+			merged := map[string]string{}
+			for k, v := range t.Annotations {
+				merged[k] = v
+			}
+			for k, v := range annotations {
+				merged[k] = v
+			}
+			annotations = merged
+		}
+		svcSpec.Type = t.Type
+		svcSpec.SessionAffinity = t.SessionAffinity
+		svcSpec.ExternalTrafficPolicy = t.ExternalTrafficPolicy
+		svcSpec.LoadBalancerClass = t.LoadBalancerClass
+	}
 	return &core.Service{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        cs.Spec.Traffic.ServiceName,
 			Namespace:   cs.Namespace,
-			Labels:      renderedLabels(cs, nil),
+			Labels:      labels,
 			Annotations: annotations,
 		},
-		Spec: core.ServiceSpec{
-			Selector: selector,
-			Ports:    ports,
-		},
+		Spec: svcSpec,
 	}, nil
 }
 
