@@ -169,6 +169,16 @@ type CattleSetSpec struct {
 	// +optional
 	Admission *CattleAdmission `json:"admission,omitempty"`
 
+	// RolloutOnSyncChange makes a change to a synced ConfigMap or Secret roll the
+	// pods, the way a checksum annotation does in a Helm chart. The controller
+	// hashes the data of every synced ConfigMap and Secret, stamps the hash on
+	// the pod template (apps.k8s.appscode.com/sync-hash) and so rolls the sites in
+	// the usual order, each site only after its own copies are applied. Off by
+	// default: updated copies are applied and pods are not restarted. Requires
+	// distributed and a ConfigMap or Secret in syncResources.
+	// +optional
+	RolloutOnSyncChange bool `json:"rolloutOnSyncChange,omitempty"`
+
 	// DisruptionBudget tunes the PodDisruptionBudget rendered in every site.
 	// Unset, each site gets maxUnavailable from the rollout strategy (1 by
 	// default). Allowed only when distributed.
