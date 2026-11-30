@@ -20,6 +20,7 @@ import (
 	petsetapi "kubeops.dev/petset/apis/apps/v1"
 
 	apps "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -168,6 +169,15 @@ type CattleSetSpec struct {
 	// herd's FailoverGroup dependencies.
 	// +optional
 	Admission *CattleAdmission `json:"admission,omitempty"`
+
+	// Autoscaling renders a HorizontalPodAutoscaler in every Member site, so a site
+	// scales on its own pods' metrics. The controller sets each site's minReplicas
+	// from the posture (the serving site's replicas, the standby's standbyReplicas),
+	// so a failover raises the new serving site's floor, and the site's Deployment
+	// replicas are left to the autoscaler once the site exists. Allowed only when
+	// distributed. An external scaler writing spec.replicas still works without this.
+	// +optional
+	Autoscaling *CattleAutoscaling `json:"autoscaling,omitempty"`
 
 	// RolloutOnSyncChange makes a change to a synced ConfigMap or Secret roll the
 	// pods, the way a checksum annotation does in a Helm chart. The controller
@@ -438,6 +448,23 @@ type CattleSyncRef struct {
 	Kind string `json:"kind"`
 	// Name is the object's name.
 	Name string `json:"name"`
+}
+
+// CattleAutoscaling shapes the per-site HorizontalPodAutoscaler.
+type CattleAutoscaling struct {
+	// MaxReplicas is the ceiling of every site. A site whose floor is higher
+	// (replicas above it) gets its floor as its ceiling.
+	// +kubebuilder:validation:Minimum=1
+	MaxReplicas int32 `json:"maxReplicas"`
+
+	// Metrics are the HPA's metrics. Empty means CPU at 80% average utilization,
+	// which needs resource requests on the containers.
+	// +optional
+	Metrics []autoscalingv2.MetricSpec `json:"metrics,omitempty"`
+
+	// Behavior tunes the scale-up and scale-down policies.
+	// +optional
+	Behavior *autoscalingv2.HorizontalPodAutoscalerBehavior `json:"behavior,omitempty"`
 }
 
 type CattleDrain struct {

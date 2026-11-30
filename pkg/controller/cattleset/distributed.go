@@ -439,6 +439,9 @@ func (r *Reconciler) applySiteManifestWork(ctx context.Context, cs *api.CattleSe
 	if pdb := renderPDB(cs, site); pdb != nil {
 		objs = append(objs, pdb)
 	}
+	if hpa := renderHPA(cs, site); hpa != nil {
+		objs = append(objs, hpa)
+	}
 
 	mw, err := buildManifestWork(cs, site, objs, spec != nil)
 	if err != nil {

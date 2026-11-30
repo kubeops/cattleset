@@ -403,6 +403,19 @@ func TestValidateRules(t *testing.T) {
 			return cs
 		}, good, "KubeSlice"},
 
+		// Per-site autoscaling.
+		{"autoscaling on a distributed herd is accepted", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Autoscaling = &api.CattleAutoscaling{MaxReplicas: 10}
+			return cs
+		}, good, ""},
+		{"autoscaling on a non-distributed herd is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Distributed, cs.Spec.Topology, cs.Spec.PodPlacementPolicy = false, nil, nil
+			cs.Spec.Autoscaling = &api.CattleAutoscaling{MaxReplicas: 10}
+			return cs
+		}, good, "only allowed when distributed"},
+
 		// Rolling on a synced change.
 		{"rolloutOnSyncChange with a ConfigMap is accepted", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
