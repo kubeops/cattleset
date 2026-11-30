@@ -78,7 +78,11 @@ type OperatorConfig struct {
 	CoordKubeconfig     string
 	ArbiterHub          bool
 	GateResync          time.Duration
-	HeartbeatStaleAfter time.Duration
+
+	LeaderElectionLeaseDuration time.Duration
+	LeaderElectionRenewDeadline time.Duration
+	LeaderElectionRetryPeriod   time.Duration
+	HeartbeatStaleAfter         time.Duration
 }
 
 // New returns a new CattleSet operator manager from the given config.
@@ -154,7 +158,14 @@ func (c *OperatorConfig) New(ctx context.Context) (manager.Manager, error) {
 		HealthProbeBindAddress: c.ProbeAddr,
 		LeaderElection:         c.EnableLeaderElection,
 		LeaderElectionID:       c.LeaderElectionID,
-		Cache:                  c.cacheOptions(),
+		// A graceful stop (a rollout, a drain) hands the lease to the other replica
+		// at once instead of leaving it to expire. Safe because the process exits
+		// as soon as the manager stops.
+		LeaderElectionReleaseOnCancel: true,
+		LeaseDuration:                 durationPtr(c.LeaderElectionLeaseDuration),
+		RenewDeadline:                 durationPtr(c.LeaderElectionRenewDeadline),
+		RetryPeriod:                   durationPtr(c.LeaderElectionRetryPeriod),
+		Cache:                         c.cacheOptions(),
 	})
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
@@ -281,4 +292,12 @@ func (c *OperatorConfig) coordination(mgr manager.Manager) (client.Reader, cache
 		return nil, nil, err
 	}
 	return cl.GetAPIReader(), cl.GetCache(), nil
+}
+
+// durationPtr returns nil for zero, so controller-runtime applies its default.
+func durationPtr(d time.Duration) *time.Duration {
+	if d == 0 {
+		return nil
+	}
+	return &d
 }
