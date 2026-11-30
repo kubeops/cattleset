@@ -41,6 +41,11 @@ const (
 	// RevisionLabel records the pod-template revision a rendered per-site
 	// Deployment carries, so cross-site rollout skew is visible.
 	RevisionLabel = GroupName + "/revision"
+
+	// SyncHashAnnotation is stamped on the pod template of a herd with
+	// rolloutOnSyncChange: a hash of the synced ConfigMaps and Secrets, so a
+	// change to their data is a new pod-template revision.
+	SyncHashAnnotation = GroupName + "/sync-hash"
 	// ManifestWorkClusterNameLabel is the OCM managed-cluster-name label the
 	// work agent keys on; it records which spoke a ManifestWork targets.
 	ManifestWorkClusterNameLabel = "open-cluster-management.io/cluster-name"

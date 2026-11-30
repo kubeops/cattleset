@@ -117,6 +117,17 @@ func ValidateCattleSet(cs *api.CattleSet, refs resolvedRefs) field.ErrorList {
 	errs = append(errs, validateAdmission(cs, spec)...)
 	errs = append(errs, validateSyncResources(cs, spec)...)
 	errs = append(errs, validateDisruptionBudget(cs, spec)...)
+	if cs.Spec.Distributed && cs.Spec.RolloutOnSyncChange {
+		hasData := false
+		for _, r := range cs.Spec.SyncResources {
+			if r.Kind == "ConfigMap" || r.Kind == "Secret" {
+				hasData = true
+			}
+		}
+		if !hasData {
+			errs = append(errs, field.Invalid(spec.Child("rolloutOnSyncChange"), true, "needs a ConfigMap or Secret in syncResources: a ServiceAccount has no data to hash"))
+		}
+	}
 
 	if cs.Spec.Distributed {
 		errs = append(errs, validateDistributed(cs, refs, spec)...)
@@ -339,6 +350,9 @@ func validateNonDistributed(cs *api.CattleSet, spec *field.Path) field.ErrorList
 	}
 	if len(cs.Spec.SyncResources) > 0 {
 		errs = append(errs, field.Forbidden(spec.Child("syncResources"), "syncResources is only allowed when distributed is true: a non-distributed herd runs in the namespace the objects are in"))
+	}
+	if cs.Spec.RolloutOnSyncChange {
+		errs = append(errs, field.Forbidden(spec.Child("rolloutOnSyncChange"), "rolloutOnSyncChange is only allowed when distributed is true: there is nothing to sync"))
 	}
 	if cs.Spec.DisruptionBudget != nil {
 		errs = append(errs, field.Forbidden(spec.Child("disruptionBudget"), "disruptionBudget is only allowed when distributed is true: a non-distributed herd renders no PodDisruptionBudget"))
