@@ -165,8 +165,6 @@ func (r *Reconciler) writeStatus(cs *api.CattleSet, f statusFacts) {
 			if f.derived.Gate != nil && v.Healthy && v.HeartbeatStale {
 				gateAgentStale = true
 			}
-			siteReady.WithLabelValues(cs.Namespace, cs.Name, site.ClusterName).Set(float64(v.Feedback.ready))
-			siteDesired.WithLabelValues(cs.Namespace, cs.Name, site.ClusterName).Set(float64(site.Replicas))
 		}
 		siteStatuses = append(siteStatuses, ss)
 	}
@@ -308,6 +306,8 @@ func (r *Reconciler) writeStatus(cs *api.CattleSet, f statusFacts) {
 		}
 		setCond(cs, f.now, api.ConditionDependenciesSynced, applied, ifElse(applied, "Synced", "NotApplied"), "")
 	}
+
+	recordHerdMetrics(cs, f.now, f.rolloutHold, len(lagging))
 }
 
 // dependenciesReady is true when every direct dependency group is active on the
