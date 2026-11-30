@@ -101,6 +101,33 @@ spec:
                       Marker loss and quiesce are never graced. Defaults to 15s; 0 disables.
                     type: string
                 type: object
+              disruptionBudget:
+                description: |-
+                  DisruptionBudget tunes the PodDisruptionBudget rendered in every site.
+                  Unset, each site gets maxUnavailable from the rollout strategy (1 by
+                  default). Allowed only when distributed.
+                properties:
+                  disabled:
+                    description: Disabled renders no PodDisruptionBudget, for a user
+                      who supplies their own.
+                    type: boolean
+                  maxUnavailable:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      MaxUnavailable is the number or percentage of a site's pods that may be
+                      unavailable. Mutually exclusive with MinAvailable.
+                    x-kubernetes-int-or-string: true
+                  minAvailable:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      MinAvailable is the number or percentage of a site's pods that must stay
+                      available. Mutually exclusive with MaxUnavailable.
+                    x-kubernetes-int-or-string: true
+                type: object
               distributed:
                 description: |-
                   Distributed means ManifestWorks manage per cluster Deployments,

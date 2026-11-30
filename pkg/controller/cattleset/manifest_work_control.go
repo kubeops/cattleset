@@ -114,9 +114,22 @@ func renderPDB(cs *api.CattleSet, site SiteDesired) *policyv1.PodDisruptionBudge
 	if site.Replicas == 0 {
 		return nil
 	}
-	maxUnavailable := intstr.FromInt32(1)
-	if ru := cs.Spec.Strategy.RollingUpdate; ru != nil && ru.MaxUnavailable != nil {
-		maxUnavailable = *ru.MaxUnavailable
+	spec := policyv1.PodDisruptionBudgetSpec{Selector: cs.Spec.Selector}
+	switch b := cs.Spec.DisruptionBudget; {
+	case b != nil && b.Disabled:
+		return nil
+	case b != nil && b.MinAvailable != nil:
+		v := *b.MinAvailable
+		spec.MinAvailable = &v
+	case b != nil && b.MaxUnavailable != nil:
+		v := *b.MaxUnavailable
+		spec.MaxUnavailable = &v
+	default:
+		maxUnavailable := intstr.FromInt32(1)
+		if ru := cs.Spec.Strategy.RollingUpdate; ru != nil && ru.MaxUnavailable != nil {
+			maxUnavailable = *ru.MaxUnavailable
+		}
+		spec.MaxUnavailable = &maxUnavailable
 	}
 	return &policyv1.PodDisruptionBudget{
 		TypeMeta: metav1.TypeMeta{APIVersion: "policy/v1", Kind: "PodDisruptionBudget"},
@@ -125,10 +138,7 @@ func renderPDB(cs *api.CattleSet, site SiteDesired) *policyv1.PodDisruptionBudge
 			Namespace: cs.Namespace,
 			Labels:    renderedLabels(cs, &site.ClusterName),
 		},
-		Spec: policyv1.PodDisruptionBudgetSpec{
-			MaxUnavailable: &maxUnavailable,
-			Selector:       cs.Spec.Selector,
-		},
+		Spec: spec,
 	}
 }
 
