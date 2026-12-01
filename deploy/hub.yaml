@@ -34,6 +34,10 @@ rules:
   - apiGroups: [apps]
     resources: [deployments]
     verbs: [get, list, watch, create, update, patch, delete]
+  # Rollout history: one ControllerRevision per pod template, in the herd's namespace.
+  - apiGroups: [apps]
+    resources: [controllerrevisions]
+    verbs: [get, list, create, patch, delete]
   - apiGroups: [""]
     resources: [services]
     verbs: [get, list, watch, create, update, patch, delete]
