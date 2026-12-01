@@ -58,16 +58,18 @@ Measured on the lab, always with the database fencing writes:
 
 | Event | Write outage | Lost acknowledged writes | Both DCs answering |
 |---|---|---|---|
-| Planned database switchover (several runs) | 8 to 12 s | 0 | never |
+| Planned database switchover (6 runs, one during a rolling update) | 7 to 26 s (23 s with the rollout) | 0 | never |
 | VM stopped (several runs, no storage or clock fault) | 75 to 88 s | 0 | never |
 
-The hub's `servingDCs` is empty for a minute or two around a move and never lists two DCs for a gated herd. A
+A rolling update started before a database switchover pauses while the database moves and resumes once its group is
+Steady (verified: converged on both sites about 75 s after the move). The hub's `servingDCs` is empty for a minute or two around a move and never lists two DCs for a gated herd. A
 restarted spoke keeps its last admission until its gate agent runs again (14 to 47 s measured with the old 15 s
 leader lease; a gate agent alone now uses a 6 s lease). The database refused the writes in every case.
 
 ## What your application must do
 
-- Retry, with idempotent writes: a failover is seconds to about a minute of errors.
+- Retry, with idempotent writes: a failover is seconds to about a minute of errors, and a request that timed out may
+  still have committed (4 such rows in one switchover run on the lab, none lost among 2171 acknowledged).
 - Treat a revoked site's pods as draining. Closing a Service stops **new** connections only; an established keep-alive
   connection keeps reaching the pod until it closes (seen on the lab for hours). Pods carry
   `apps.k8s.appscode.com/serving=false|true`; close long-lived connections when it turns false.
@@ -89,6 +91,10 @@ Conditions on the CattleSet: `Available`, `Progressing` (`RolloutHeld`, `Rolling
 | Group `WaitingForMembers` after a failover, event `HandoffUnsupported` | Upgrade petset's FailoverGroup CRD (see "What you must provide"). |
 
 ## Not verified
+
+A hub outage was verified (5 min 44 s without the hub controller: admission unchanged on both spokes, 0 errors on the
+serving site, caught up in about 20 s), and so was a stopped gate agent on the standby site (it stays closed; the hub
+reports `GateAgentStale` naming the site after the 3 minute heartbeat bound).
 
 Gate takeover after a hard crash with the 6 s lease; CPU-driven HPA scaling; LoadBalancer Services; the
 application-group planned move (needs dr-controlplane#14 and petset#66 deployed); behaviour at scale or over a long soak.
