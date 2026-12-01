@@ -1002,7 +1002,9 @@ spec:
                   the pods need on every Member cluster. The controller copies them into a
                   per-site ManifestWork (<herd>-deps), which also creates the namespace.
                   Allowed kinds: ConfigMap, Secret, ServiceAccount (image pull secrets are
-                  Secrets). Updates are copied; pods are not restarted.
+                  Secrets), Role, RoleBinding and NetworkPolicy. A Role or RoleBinding is
+                  accepted only from a user who may create one in this namespace. Updates are
+                  copied; pods are not restarted (see rolloutOnSyncChange).
                 items:
                   description: |-
                     CattleSyncRef names one object in the CattleSet's namespace on the hub. It is
@@ -1011,11 +1013,15 @@ spec:
                     which the CRD schema rejects, and every entry had to say apiGroup: "".
                   properties:
                     apiGroup:
-                      description: 'APIGroup must be empty (the core group): only
-                        core kinds are synced.'
+                      description: |-
+                        APIGroup is the kind's API group: empty for ConfigMap, Secret and
+                        ServiceAccount, rbac.authorization.k8s.io for Role and RoleBinding,
+                        networking.k8s.io for NetworkPolicy.
                       type: string
                     kind:
-                      description: Kind is ConfigMap, Secret or ServiceAccount.
+                      description: |-
+                        Kind is ConfigMap, Secret, ServiceAccount, Role, RoleBinding or
+                        NetworkPolicy.
                       type: string
                     name:
                       description: Name is the object's name.

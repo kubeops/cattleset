@@ -253,3 +253,39 @@ func copyStringMap(in map[string]string) map[string]string {
 	}
 	return out
 }
+
+// SyncableKind is a kind spec.syncResources may copy to the spokes.
+type SyncableKind struct {
+	Group string
+	Kind  string
+}
+
+func (k SyncableKind) String() string {
+	if k.Group == "" {
+		return k.Kind
+	}
+	return k.Kind + "." + k.Group
+}
+
+// SyncableKinds are the kinds spec.syncResources may copy. Each is namespaced and
+// can be applied by the OCM work agent with its stock permissions. Role and
+// RoleBinding additionally require the author of the CattleSet to be allowed to
+// create them (the admission webhook checks).
+var SyncableKinds = []SyncableKind{
+	{Kind: "ConfigMap"},
+	{Kind: "Secret"},
+	{Kind: "ServiceAccount"},
+	{Group: "rbac.authorization.k8s.io", Kind: "Role"},
+	{Group: "rbac.authorization.k8s.io", Kind: "RoleBinding"},
+	{Group: "networking.k8s.io", Kind: "NetworkPolicy"},
+}
+
+// IsSyncable reports whether spec.syncResources may copy this group and kind.
+func IsSyncable(group, kind string) bool {
+	for _, k := range SyncableKinds {
+		if k.Group == group && k.Kind == kind {
+			return true
+		}
+	}
+	return false
+}

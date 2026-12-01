@@ -48,6 +48,17 @@ rules:
   - apiGroups: [""]
     resources: [configmaps, secrets, serviceaccounts]
     verbs: [get]
+  # syncResources RBAC and NetworkPolicy kinds (read only).
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get]
+  # The webhook checks that whoever lists a Role or RoleBinding may create one.
+  - apiGroups: [authorization.k8s.io]
+    resources: [subjectaccessreviews]
+    verbs: [create]
   # Whether a dependency says its promotion is stalled (DCDRPromotionStalled).
   - apiGroups: [kubedb.com]
     resources: ["*"]

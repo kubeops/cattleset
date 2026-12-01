@@ -428,7 +428,7 @@ func TestValidateRules(t *testing.T) {
 			cs.Spec.RolloutOnSyncChange = true
 			cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "ServiceAccount", Name: "sa"}}
 			return cs
-		}, good, "no data to hash"},
+		}, good, "carry no data the pods read"},
 		{"rolloutOnSyncChange with nothing synced is rejected", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
 			cs.Spec.RolloutOnSyncChange = true
@@ -636,16 +636,30 @@ func TestValidateRules(t *testing.T) {
 			cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "ConfigMap", Name: "c"}, {Kind: "Secret", Name: "s"}, {Kind: "ServiceAccount", Name: "sa"}}
 			return cs
 		}, good, ""},
+		{"syncResources of RBAC and NetworkPolicy kinds is accepted", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.SyncResources = []api.CattleSyncRef{
+				{APIGroup: ptr.To("rbac.authorization.k8s.io"), Kind: "Role", Name: "r"},
+				{APIGroup: ptr.To("rbac.authorization.k8s.io"), Kind: "RoleBinding", Name: "rb"},
+				{APIGroup: ptr.To("networking.k8s.io"), Kind: "NetworkPolicy", Name: "np"},
+			}
+			return cs
+		}, good, ""},
 		{"syncResources of another kind is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "PersistentVolumeClaim", Name: "data"}}
+			return cs
+		}, good, "Unsupported"},
+		{"a Role without its group is rejected", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
 			cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "Role", Name: "r"}}
 			return cs
 		}, good, "Unsupported"},
-		{"syncResources with a group is rejected", func() *api.CattleSet {
+		{"syncResources with a wrong group is rejected", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
 			cs.Spec.SyncResources = []api.CattleSyncRef{{APIGroup: ptr.To("example.com"), Kind: "ConfigMap", Name: "c"}}
 			return cs
-		}, good, "core"},
+		}, good, "ConfigMap.example.com"},
 		{"duplicate syncResources are rejected", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
 			cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "Secret", Name: "s"}, {Kind: "Secret", Name: "s"}}
