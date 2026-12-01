@@ -70,6 +70,10 @@ type Reconciler struct {
 	// converged (key: client.ObjectKey, value: time.Time).
 	convergePending sync.Map
 
+	// historySynced holds, per herd, the historyKey last recorded, so history is
+	// read and written only when the template or the limit changes.
+	historySynced sync.Map
+
 	// LocalClusterName is the OCM managed cluster name of the cluster this
 	// controller runs in. When set and not a Member of a herd's placement policy
 	// (the stretched hub is the Arbiter DC), the herd's hub-local workload is
@@ -106,6 +110,7 @@ func (r *Reconciler) event(cs *api.CattleSet, eventtype, reason, message string)
 // +kubebuilder:rbac:groups=apps.k8s.appscode.com,resources=cattlesets/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=apps.k8s.appscode.com,resources=cattlesets/scale,verbs=get;update;patch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=apps,resources=controllerrevisions,verbs=get;list;create;patch;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=work.open-cluster-management.io,resources=manifestworks,verbs=get;list;watch;create;update;patch;delete
@@ -123,6 +128,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	cs := &api.CattleSet{}
 	if err := r.Get(ctx, req.NamespacedName, cs); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+
+	// History is bookkeeping: a failure to record it is reported and retried on
+	// the next pass, never allowed to hold a rollout or a failover.
+	if err := r.syncHistory(ctx, cs); err != nil {
+		log.Error(err, "recording rollout history")
+		r.event(cs, core.EventTypeWarning, "HistoryNotRecorded", err.Error())
 	}
 
 	if cs.IsDistributed() {
