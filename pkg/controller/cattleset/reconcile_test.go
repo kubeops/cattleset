@@ -482,8 +482,8 @@ func TestReconcileFlagsAStaleGateAgent(t *testing.T) {
 	h.siteUp("spoke-1", siteState{available: 6, admission: gate.ReasonAdmitted, beat: h.now.Add(-5 * time.Minute)})
 	h.siteUp("spoke-2", siteState{available: 3, admission: gate.ReasonNotActiveHere, beat: h.now})
 	h.reconcile()
-	if c := h.cond(api.ConditionGateAgentStale); c == nil || c.Status != metav1.ConditionTrue {
-		t.Fatalf("GateAgentStale = %+v", c)
+	if c := h.cond(api.ConditionGateAgentStale); c == nil || c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "spoke-") {
+		t.Fatalf("GateAgentStale must be set and name the site = %+v", c)
 	}
 	for _, s := range h.cs().Status.Sites {
 		if s.ClusterName == "spoke-1" && s.Admitted {

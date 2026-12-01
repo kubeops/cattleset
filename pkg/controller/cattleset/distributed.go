@@ -303,6 +303,7 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 		rollout: rollSites, rolloutHold: holdReason, maxUnavailable: maxUnavailable,
 		missing: missing, depsErr: depsErr, now: now,
 		stalled: stalled, stalledKnown: stalledKnown,
+		heartbeatStaleAfter: r.heartbeatStaleAfter(),
 	})
 	if err := r.Status().Update(ctx, cs); err != nil {
 		return ctrl.Result{}, err
