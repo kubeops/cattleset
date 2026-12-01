@@ -19,7 +19,8 @@ everything it calls synchronously are admitted in the same DC.
 | Pod template, replicas, selector, strategy (maxSurge, maxUnavailable), minReadySeconds, revisionHistoryLimit, progressDeadlineSeconds, paused | Copied field for field into each site's Deployment (verified: every field reached both sites). |
 | Probes, init containers, env, envFrom, secrets and ConfigMaps as env or files, downward API, resources, security context, topology spread | Part of the pod template (verified in running pods on both sites). |
 | Rolling update across sites | Standby first, serving last; a bad image stops at the standby and is reported `ProgressDeadlineExceeded` (verified). |
-| `paused`, restart through a pod-template change | Verified. `kubectl rollout` verbs do not apply to a CattleSet. |
+| `paused`, restart through a pod-template change | Verified. `kubectl rollout` verbs do not apply to a CattleSet; see the next row. |
+| Rollout history and undo | The hub records each pod template as a ControllerRevision (trimmed to `revisionHistoryLimit`). `cattleset rollout history NAME` and `cattleset rollout undo NAME [--to-revision N]` (also `kubectl cattleset ...` when installed as `kubectl-cattleset`) replace the template like `kubectl rollout undo deployment`, change cause included. Verified: a template change and its undo both rolled site by site with 0 failed requests. With GitOps, revert in Git instead. |
 | Scale (`kubectl scale cattleset`, `spec.replicas`) | Verified, both ways. `status.replicas` is the total across sites. |
 | Config change rolls the pods | `spec.rolloutOnSyncChange` (verified: 0 failed requests with maxSurge 1, maxUnavailable 0). |
 | Autoscaling | `spec.autoscaling` renders an HPA per site whose floor follows the posture (verified: floors, ignoring replicas, the floor moving on a failover). CPU-driven scaling needs metrics-server on the spokes (not verified: the lab has none). |
@@ -27,13 +28,12 @@ everything it calls synchronously are admitted in the same DC.
 | Service | `spec.traffic.service`: type (ClusterIP, NodePort, LoadBalancer), annotations, labels, session affinity, external traffic policy (verified for NodePort, with traffic through it). |
 | Routes | HTTPRoute and Gslb, opt-in per spoke (the OCM work agent needs a grant). |
 | Per-site differences | `sitePatches` (verified: a per-site env value). |
-| ConfigMap, Secret, ServiceAccount on every site | `spec.syncResources` (verified). |
+| ConfigMap, Secret, ServiceAccount, Role, RoleBinding, NetworkPolicy on every site | `spec.syncResources` (verified: copies reach both sites in about a second and are removed when dropped from the list). A Role or RoleBinding is accepted only from a user who may create one in the namespace (verified: refused for a user who may edit the CattleSet but not create RoleBindings). |
 | Database-free, active-active herds | `topology.mode: ActiveActive` with no data-tier dependency (verified: both DCs serve, rolling update with 0 failed requests). |
 | Two tiers | A frontend calling a gated backend in the same DC (verified). |
 
-Not supported: a second or headless Service; any synced kind other than ConfigMap, Secret and ServiceAccount (no
-NetworkPolicy, RBAC, PVC, ExternalSecret, ServiceMonitor); rollout history and undo (revert the spec); cross-DC calls
-between applications.
+Not supported: a second or headless Service; syncing a PVC (a bound claim cannot be copied to another DC),
+ExternalSecret or ServiceMonitor; cross-DC calls between applications.
 
 ## What you must provide
 
@@ -45,6 +45,11 @@ between applications.
   primary for 37 minutes until the pods were deleted. This is outside CattleSet, but it is the failure that decides
   whether a failover is seamless.
 - metrics-server on the spokes if you use CPU autoscaling; dr-controlplane on every spoke; OCM; petset's CRDs.
+- **Matching dr-controlplane and petset versions.** A dr-controlplane that asks application groups to follow their
+  database needs the FailoverGroup CRD with `status.members[].handoffTo` (petset#66). With an older CRD (seen on the
+  lab), the application keeps serving from the database's DC, but its group's Lease stays on the old DC and the group
+  stays `WaitingForMembers`; CattleSet reports `HandoffUnsupported` and does not let the stuck switchover hold
+  rollouts.
 - Prometheus scraping the hub controller and every spoke's gate agent, and the rules in `deploy/alerts.yaml`.
 
 ## What to expect when a DC fails
@@ -53,16 +58,18 @@ Measured on the lab, always with the database fencing writes:
 
 | Event | Write outage | Lost acknowledged writes | Both DCs answering |
 |---|---|---|---|
-| Planned database switchover (several runs) | 8 to 12 s | 0 | never |
+| Planned database switchover (6 runs, one during a rolling update) | 7 to 26 s (23 s with the rollout) | 0 | never |
 | VM stopped (several runs, no storage or clock fault) | 75 to 88 s | 0 | never |
 
-The hub's `servingDCs` is empty for a minute or two around a move and never lists two DCs for a gated herd. A
+A rolling update started before a database switchover pauses while the database moves and resumes once its group is
+Steady (verified: converged on both sites about 75 s after the move). The hub's `servingDCs` is empty for a minute or two around a move and never lists two DCs for a gated herd. A
 restarted spoke keeps its last admission until its gate agent runs again (14 to 47 s measured with the old 15 s
 leader lease; a gate agent alone now uses a 6 s lease). The database refused the writes in every case.
 
 ## What your application must do
 
-- Retry, with idempotent writes: a failover is seconds to about a minute of errors.
+- Retry, with idempotent writes: a failover is seconds to about a minute of errors, and a request that timed out may
+  still have committed (4 such rows in one switchover run on the lab, none lost among 2171 acknowledged).
 - Treat a revoked site's pods as draining. Closing a Service stops **new** connections only; an established keep-alive
   connection keeps reaching the pod until it closes (seen on the lab for hours). Pods carry
   `apps.k8s.appscode.com/serving=false|true`; close long-lived connections when it turns false.
@@ -80,9 +87,14 @@ Conditions on the CattleSet: `Available`, `Progressing` (`RolloutHeld`, `Rolling
 | `SitesHealthy` False: "health Lease expired" while the DC runs | The DC's clock. |
 | Gate agent silent | `cattleset_gate_last_evaluation_timestamp_seconds`; also fires on clock skew. |
 | Rollout stuck | `Progressing` reason, `cattleset_rollout_held{reason}`, the site's ManifestWork conditions (an apply conflict shows there). |
-| Database has no primary, pods Running | The pods' data directory (`ls /var/pv/data`); delete pods with a stale mount. |
+| Database has no primary, pods Running | The pods' data directory (`ls /var/pv/data`); delete pods with a stale mount, one at a time (seen twice on the lab after a node network drop; each pod came back about 4 minutes after deletion and the DC promoted). |
+| Group `WaitingForMembers` after a failover, event `HandoffUnsupported` | Upgrade petset's FailoverGroup CRD (see "What you must provide"). |
 
 ## Not verified
+
+A hub outage was verified (5 min 44 s without the hub controller: admission unchanged on both spokes, 0 errors on the
+serving site, caught up in about 20 s), and so was a stopped gate agent on the standby site (it stays closed; the hub
+reports `GateAgentStale` naming the site after the 3 minute heartbeat bound).
 
 Gate takeover after a hard crash with the 6 s lease; CPU-driven HPA scaling; LoadBalancer Services; the
 application-group planned move (needs dr-controlplane#14 and petset#66 deployed); behaviour at scale or over a long soak.
