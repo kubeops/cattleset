@@ -19,6 +19,7 @@ package cattleset
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -52,6 +53,9 @@ import (
 // FailoverGroup member list replaces this controller's entries.
 type applyShim struct {
 	client.Client
+	// oldFailoverGroupCRD makes the FailoverGroup status apply reject handoffTo,
+	// as the API server does with a petset CRD that predates the field.
+	oldFailoverGroupCRD bool
 }
 
 func (a *applyShim) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
@@ -72,12 +76,13 @@ func (a *applyShim) Patch(ctx context.Context, obj client.Object, patch client.P
 }
 
 func (a *applyShim) Status() client.SubResourceWriter {
-	return &statusShim{SubResourceWriter: a.Client.Status(), c: a.Client}
+	return &statusShim{SubResourceWriter: a.Client.Status(), c: a.Client, oldCRD: a.oldFailoverGroupCRD}
 }
 
 type statusShim struct {
 	client.SubResourceWriter
-	c client.Client
+	c      client.Client
+	oldCRD bool
 }
 
 // Patch implements the one apply the controller does on a status: its entry in a
@@ -88,6 +93,14 @@ func (s *statusShim) Patch(ctx context.Context, obj client.Object, patch client.
 		return s.SubResourceWriter.Patch(ctx, obj, patch, opts...)
 	}
 	u := obj.(*unstructured.Unstructured)
+	if s.oldCRD {
+		raw, _, _ := unstructured.NestedSlice(u.Object, "status", "members")
+		for _, e := range raw {
+			if _, has := e.(map[string]any)["handoffTo"]; has {
+				return fmt.Errorf(`failed to create typed patch object (/%s; apps.k8s.appscode.com/v1, Kind=FailoverGroup): .status.members[name="x"].handoffTo: field not declared in schema`, u.GetName())
+			}
+		}
+	}
 	fg := &petsetapi.FailoverGroup{}
 	if err := s.c.Get(ctx, client.ObjectKey{Name: u.GetName()}, fg); err != nil {
 		return err

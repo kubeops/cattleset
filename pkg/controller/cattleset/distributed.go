@@ -18,6 +18,7 @@ package cattleset
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -27,6 +28,7 @@ import (
 	petsetapi "kubeops.dev/petset/apis/apps/v1"
 
 	apps "k8s.io/api/apps/v1"
+	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -220,6 +222,13 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 	// Rollout sequencing. A paused herd, a switchover or an unsettled failover
 	// holds template propagation; capacity and admission are never held.
 	holdReason := rolloutHoldReason(cs, ord)
+	if holdReason == holdSwitchover && r.handoffKnownUnsupported(cs) {
+		// The switchover cannot finish (the FailoverGroup CRD cannot carry the
+		// handoff request), and dr-controlplane re-requests it every time it
+		// times out: holding for it would freeze rollouts for good. The serving
+		// site can then change only by failover, as when no switchover runs.
+		holdReason = ""
+	}
 	if holdReason == "" && settling {
 		holdReason = holdAdmissionSettling
 	}
@@ -273,7 +282,17 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 	swPlan := r.handleSwitchover(ctx, cs, ord, appObs, views, members)
 	if groupName != "" && ord.Group != nil && appObs.HolderKnown() {
 		if err := r.reportMember(ctx, cs, ord, appObs.Holder, views, swPlan.HandoffTo, now); err != nil {
-			log.Error(err, "reporting to the FailoverGroup")
+			if errors.Is(err, ErrHandoffUnsupported) {
+				// The report went through without the request. Surface it on the
+				// switchover condition and as an event; the switchover then ends
+				// by its timeout and the annotation is cleared.
+				swPlan.Message = swPlan.Message + "; " + ErrHandoffUnsupported.Error()
+				if err != errHandoffStillUnsupported { //nolint:errorlint // identity: only a fresh write records an event
+					r.event(cs, core.EventTypeWarning, "HandoffUnsupported", err.Error())
+				}
+			} else {
+				log.Error(err, "reporting to the FailoverGroup")
+			}
 		}
 	}
 
@@ -291,6 +310,9 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 	return ctrl.Result{RequeueAfter: nextWake(now, append(append([]LeaseObservation{appObs}, depObs...), healthList(health)...))}, nil
 }
 
+// holdSwitchover is the rollout hold reason while a planned switchover runs.
+const holdSwitchover = "SwitchoverInProgress"
+
 // rolloutHoldReason says why template propagation is held, or "" when it is not.
 //
 // It holds while the herd is paused, while a planned switchover is under way, and
@@ -307,7 +329,7 @@ func rolloutHoldReason(cs *api.CattleSet, ord Ordering) string {
 	case cs.Spec.Paused:
 		return "Paused"
 	case cs.Annotations[api.AnnSwitchoverTo] != "":
-		return "SwitchoverInProgress"
+		return holdSwitchover
 	}
 	for _, dg := range ord.DepGroups {
 		if dg.Found && dg.Phase != "" && dg.Phase != petsetapi.FailoverGroupPhaseSteady {
