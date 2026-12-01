@@ -789,3 +789,75 @@ func TestReconcileToleratesFeedbackLag(t *testing.T) {
 		}
 	}
 }
+
+// The lab case of 2026-12-01: the database failed over, dr-controlplane asked the
+// application group to follow, but the hub's FailoverGroup CRD predates
+// handoffTo. The report used to fail as a whole, so the member's DC, readiness
+// and observedAt froze and the group waited on it forever. The report must still
+// go through, without the request, and the reason must be visible.
+func TestReconcileReportsWithoutHandoffOnAnOldFailoverGroupCRD(t *testing.T) {
+	h := steady(t)
+	admittedUp(h, h.now)
+	h.c.(*applyShim).oldFailoverGroupCRD = true
+	h.setDepActive("spoke-2")
+	cs := h.cs()
+	cs.Annotations = map[string]string{api.AnnSwitchoverTo: "spoke-2"}
+	if err := h.c.Update(ctx, cs); err != nil {
+		t.Fatal(err)
+	}
+	h.siteUp("spoke-1", siteState{available: 6, admission: gate.ReasonNotActiveHere, beat: h.now})
+	h.siteUp("spoke-2", siteState{available: 3, admission: gate.ReasonAdmitted, beat: h.now})
+	before := h.now
+	h.now = h.now.Add(2 * time.Minute) // past the report throttle
+	h.reconcile()
+
+	m := h.member()
+	if m == nil {
+		t.Fatal("the member report must still be written")
+	}
+	if m.HandoffTo != "" {
+		t.Fatalf("the old CRD cannot hold handoffTo: %+v", m)
+	}
+	if m.ObservedAt == nil || !m.ObservedAt.After(before) {
+		t.Fatalf("observedAt must keep moving, got %+v", m.ObservedAt)
+	}
+	c := h.cond(api.ConditionSwitchoverInProgress)
+	if c == nil || !strings.Contains(c.Message, "handoffTo") {
+		t.Fatalf("the condition must say why the handoff cannot happen: %+v", c)
+	}
+	found := false
+	for len(h.rec.Events) > 0 {
+		if e := <-h.rec.Events; strings.Contains(e, "HandoffUnsupported") {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("a HandoffUnsupported event must be recorded")
+	}
+
+	// The next pass is throttled (the report is not rewritten), but the reason
+	// must stay on the condition, without another event.
+	h.now = h.now.Add(5 * time.Second)
+	h.reconcile()
+	if c := h.cond(api.ConditionSwitchoverInProgress); c == nil || !strings.Contains(c.Message, "handoffTo") {
+		t.Fatalf("the reason must stay on the condition between reports: %+v", c)
+	}
+	for len(h.rec.Events) > 0 {
+		if e := <-h.rec.Events; strings.Contains(e, "HandoffUnsupported") {
+			t.Error("no new event without a new report")
+		}
+	}
+
+	// A switchover that cannot finish must not freeze rollouts: dr-controlplane
+	// re-requests it after every timeout, so the hold would never end.
+	cs = h.cs()
+	cs.Spec.Template.Spec.Containers[0].Image = "harbor.local/orders/api:2"
+	if err := h.c.Update(ctx, cs); err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(5 * time.Second)
+	h.reconcile()
+	if c := h.cond(api.ConditionProgressing); c != nil && c.Reason == "RolloutHeld" {
+		t.Fatalf("an impossible switchover must not hold the rollout: %+v", c)
+	}
+}

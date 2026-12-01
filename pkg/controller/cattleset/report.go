@@ -18,8 +18,10 @@ package cattleset
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
+	"strings"
 	"time"
 
 	api "kubeops.dev/cattleset/apis/apps/v1"
@@ -40,6 +42,9 @@ const reportRefresh = 60 * time.Second
 type reportState struct {
 	hash string
 	at   time.Time
+	// handoffUnsupported records that this report's handoffTo was dropped
+	// because the FailoverGroup CRD lacks the field.
+	handoffUnsupported bool
 }
 
 // reportMember tells the herd's FailoverGroup where this herd is ready, and, when
@@ -78,6 +83,10 @@ func (r *Reconciler) applyMember(ctx context.Context, cs *api.CattleSet, group, 
 	last, seen := r.lastReport[key]
 	r.mu.Unlock()
 	if seen && last.hash == hash && now.Sub(last.at) < reportRefresh {
+		if last.handoffUnsupported {
+			// Not rewritten, but still true: keep saying so on the condition.
+			return errHandoffStillUnsupported
+		}
 		return nil
 	}
 
@@ -101,16 +110,53 @@ func (r *Reconciler) applyMember(ctx context.Context, cs *api.CattleSet, group, 
 		"metadata":   map[string]any{"name": group},
 		"status":     map[string]any{"members": []any{entry}},
 	}}
-	if err := r.Status().Patch(ctx, u, client.Apply, client.FieldOwner(memberFieldManager(cs)), client.ForceOwnership); err != nil {
+	err := r.Status().Patch(ctx, u, client.Apply, client.FieldOwner(memberFieldManager(cs)), client.ForceOwnership)
+	var result error
+	if err != nil && handoffTo != "" && unknownHandoffField(err) {
+		// The FailoverGroup CRD predates handoffTo. Readiness and observedAt
+		// must still reach the group: without them it would wait on a report
+		// that never changes, and drop the member once the report ages out.
+		// The handoff itself cannot be requested; say so.
+		delete(entry, "handoffTo")
+		err = r.Status().Patch(ctx, u, client.Apply, client.FieldOwner(memberFieldManager(cs)), client.ForceOwnership)
+		result = ErrHandoffUnsupported
+	}
+	if err != nil {
 		return err
 	}
 	r.mu.Lock()
 	if r.lastReport == nil {
 		r.lastReport = map[types.NamespacedName]reportState{}
 	}
-	r.lastReport[key] = reportState{hash: hash, at: now}
+	r.lastReport[key] = reportState{hash: hash, at: now, handoffUnsupported: result != nil}
 	r.mu.Unlock()
-	return nil
+	return result
+}
+
+// ErrHandoffUnsupported says the member report was written without handoffTo
+// because the FailoverGroup CRD on the hub does not have the field (a petset
+// release before the planned-handoff support). The group Lease then moves only
+// when its holder DC stops renewing it, never on a request.
+var ErrHandoffUnsupported = errors.New("the FailoverGroup CRD has no status.members[].handoffTo (petset too old): the group's Lease cannot be handed off on request; upgrade petset's CRDs")
+
+// errHandoffStillUnsupported is ErrHandoffUnsupported for a report that was not
+// rewritten this pass: the condition keeps the reason, no new event is recorded.
+var errHandoffStillUnsupported = fmt.Errorf("%w", ErrHandoffUnsupported)
+
+// unknownHandoffField recognises the API server rejecting handoffTo as a field
+// its FailoverGroup schema does not declare (server-side apply reports "field not
+// declared in schema"; strict field validation reports "unknown field").
+func unknownHandoffField(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "handoffTo") && (strings.Contains(msg, "field not declared in schema") || strings.Contains(msg, "unknown field"))
+}
+
+// handoffKnownUnsupported reports whether this herd's last member report had to
+// drop handoffTo because the FailoverGroup CRD lacks the field.
+func (r *Reconciler) handoffKnownUnsupported(cs *api.CattleSet) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastReport[types.NamespacedName{Namespace: cs.Namespace, Name: cs.Name}].handoffUnsupported
 }
 
 // forgetReport drops the throttle state of a herd that is going away.
