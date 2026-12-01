@@ -29,7 +29,9 @@ import (
 	apps "k8s.io/api/apps/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	core "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -133,7 +135,7 @@ type harness struct {
 func harnessScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	s := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{core.AddToScheme, apps.AddToScheme, policyv1.AddToScheme, api.AddToScheme, petsetapi.AddToScheme, apiworkv1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{core.AddToScheme, apps.AddToScheme, policyv1.AddToScheme, rbacv1.AddToScheme, networkingv1.AddToScheme, api.AddToScheme, petsetapi.AddToScheme, apiworkv1.AddToScheme} {
 		if err := add(s); err != nil {
 			t.Fatal(err)
 		}

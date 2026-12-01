@@ -30,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 )
 
 // resolvedRefs carries the cluster reads the validator needs. Keeping it a value
@@ -120,12 +121,12 @@ func ValidateCattleSet(cs *api.CattleSet, refs resolvedRefs) field.ErrorList {
 	if cs.Spec.Distributed && cs.Spec.RolloutOnSyncChange {
 		hasData := false
 		for _, r := range cs.Spec.SyncResources {
-			if r.Kind == "ConfigMap" || r.Kind == "Secret" {
+			if ptr.Deref(r.APIGroup, "") == "" && (r.Kind == "ConfigMap" || r.Kind == "Secret") {
 				hasData = true
 			}
 		}
 		if !hasData {
-			errs = append(errs, field.Invalid(spec.Child("rolloutOnSyncChange"), true, "needs a ConfigMap or Secret in syncResources: a ServiceAccount has no data to hash"))
+			errs = append(errs, field.Invalid(spec.Child("rolloutOnSyncChange"), true, "needs a ConfigMap or Secret in syncResources: the other kinds carry no data the pods read"))
 		}
 	}
 
@@ -226,24 +227,24 @@ func validateAdmission(cs *api.CattleSet, spec *field.Path) field.ErrorList {
 // validateSyncResources limits what the controller will copy to the spokes.
 func validateSyncResources(cs *api.CattleSet, spec *field.Path) field.ErrorList {
 	var errs field.ErrorList
-	type key struct{ kind, name string }
+	supported := make([]string, 0, len(api.SyncableKinds))
+	for _, k := range api.SyncableKinds {
+		supported = append(supported, k.String())
+	}
+	type key struct{ group, kind, name string }
 	seen := map[key]bool{}
 	for i, r := range cs.Spec.SyncResources {
 		p := spec.Child("syncResources").Index(i)
-		switch r.Kind {
-		case "ConfigMap", "Secret", "ServiceAccount":
-		default:
-			errs = append(errs, field.NotSupported(p.Child("kind"), r.Kind, []string{"ConfigMap", "Secret", "ServiceAccount"}))
-		}
-		if r.APIGroup != nil && *r.APIGroup != "" {
-			errs = append(errs, field.Invalid(p.Child("apiGroup"), *r.APIGroup, "only core resources can be synced"))
+		group := ptr.Deref(r.APIGroup, "")
+		if !api.IsSyncable(group, r.Kind) {
+			errs = append(errs, field.NotSupported(p.Child("kind"), api.SyncableKind{Group: group, Kind: r.Kind}.String(), supported))
 		}
 		if r.Name == "" {
 			errs = append(errs, field.Required(p.Child("name"), ""))
 		}
-		k := key{r.Kind, r.Name}
+		k := key{group, r.Kind, r.Name}
 		if seen[k] {
-			errs = append(errs, field.Duplicate(p, r.Kind+"/"+r.Name))
+			errs = append(errs, field.Duplicate(p, api.SyncableKind{Group: group, Kind: r.Kind}.String()+"/"+r.Name))
 		}
 		seen[k] = true
 	}
