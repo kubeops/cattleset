@@ -119,6 +119,8 @@ func (r *Reconciler) event(cs *api.CattleSet, eventtype, reason, message string)
 // +kubebuilder:rbac:groups=apps.k8s.appscode.com,resources=failovergroups,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps.k8s.appscode.com,resources=failovergroups/status,verbs=get;patch
 // +kubebuilder:rbac:groups="",resources=configmaps;secrets;serviceaccounts,verbs=get
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=kubedb.com,resources=*,verbs=get
 

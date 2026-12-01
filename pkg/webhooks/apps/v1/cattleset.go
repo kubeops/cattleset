@@ -48,6 +48,16 @@ type CattleSetCustomWebhook struct {
 	// ArbiterHub says the cluster the webhook runs in is an Arbiter DC and holds no
 	// workloads.
 	ArbiterHub bool
+	// Access checks the author's permissions for synced RBAC. Nil means a
+	// SubjectAccessReview through DefaultClient.
+	Access AccessChecker
+}
+
+func (w *CattleSetCustomWebhook) access() AccessChecker {
+	if w.Access != nil {
+		return w.Access
+	}
+	return SubjectAccessReviewChecker(w.DefaultClient)
 }
 
 var cattlesetlog = logf.Log.WithName("cattleset-resource")
@@ -122,6 +132,7 @@ func (w *CattleSetCustomWebhook) ValidateCreate(ctx context.Context, obj runtime
 	}
 	refs := w.resolveRefs(ctx, cs)
 	errs := ValidateCattleSet(cs, refs)
+	errs = append(errs, authorizeSyncedRBAC(ctx, w.access(), nil, cs)...)
 	return WarnCattleSet(cs, refs, w.ArbiterHub), errs.ToAggregate()
 }
 
@@ -137,6 +148,7 @@ func (w *CattleSetCustomWebhook) ValidateUpdate(ctx context.Context, oldObj, new
 	refs := w.resolveRefs(ctx, newCS)
 	errs := ValidateCattleSetUpdate(oldCS, newCS)
 	errs = append(errs, ValidateCattleSet(newCS, refs)...)
+	errs = append(errs, authorizeSyncedRBAC(ctx, w.access(), oldCS, newCS)...)
 	return WarnCattleSet(newCS, refs, w.ArbiterHub), errs.ToAggregate()
 }
 
