@@ -79,11 +79,16 @@ type SwitchoverPlan struct {
 	// controller leaves a member that still carries switchover-to alone, so a
 	// leftover annotation means the group can never be asked again.
 	ClearAnnotations bool
+	// CleanupPending: a timed-out switchover whose annotations could not be
+	// removed. It still counts as running, so SwitchoverInProgress keeps its
+	// start time and the next pass times out again and retries the removal,
+	// instead of starting a fresh 10 minutes.
+	CleanupPending bool
 }
 
 // Active reports whether the switchover is still running.
 func (p SwitchoverPlan) Active() bool {
-	return p.Step == StepWaitCapacity || p.Step == StepRequestHandoff
+	return p.Step == StepWaitCapacity || p.Step == StepRequestHandoff || p.CleanupPending
 }
 
 // PlanSwitchover decides one pass of the planned switchover (design 4.4).
