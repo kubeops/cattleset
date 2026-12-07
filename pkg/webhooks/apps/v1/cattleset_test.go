@@ -613,7 +613,7 @@ func TestValidateRules(t *testing.T) {
 			cs := herd(api.CattleModeAuto)
 			cs.Spec.Admission = &api.CattleAdmission{MarkerMaxAge: &metav1.Duration{}}
 			return cs
-		}, good, "positive"},
+		}, good, "at least 1s"},
 		{"a negative primaryLossGrace is rejected", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
 			cs.Spec.Admission = &api.CattleAdmission{PrimaryLossGrace: &metav1.Duration{Duration: -time.Second}}

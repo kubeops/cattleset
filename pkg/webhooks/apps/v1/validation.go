@@ -114,6 +114,7 @@ func ValidateCattleSet(cs *api.CattleSet, refs resolvedRefs) field.ErrorList {
 	}
 
 	errs = append(errs, validateRemoved(cs, spec)...)
+	errs = append(errs, validateAdmissionLabel(cs, spec)...)
 	errs = append(errs, validateTraffic(cs, spec)...)
 	errs = append(errs, validateAdmission(cs, spec)...)
 	errs = append(errs, validateSyncResources(cs, spec)...)
@@ -197,6 +198,29 @@ func validateTraffic(cs *api.CattleSet, spec *field.Path) field.ErrorList {
 	return errs
 }
 
+// validateAdmissionLabel keeps the gate's admission label off the herd's pods. The
+// gate closes a site by adding that label to the Service selector, which works
+// only because no pod carries it: a pod that does is selected by a closed Service,
+// and the standby DC serves.
+func validateAdmissionLabel(cs *api.CattleSet, spec *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	const msg = "belongs to the gate: a pod carrying it is selected by a closed Service"
+	if _, ok := cs.Spec.Template.Labels[api.AdmittedSelectorKey]; ok {
+		errs = append(errs, field.Forbidden(spec.Child("template", "metadata", "labels").Key(api.AdmittedSelectorKey), msg))
+	}
+	if sel := cs.Spec.Selector; sel != nil {
+		if _, ok := sel.MatchLabels[api.AdmittedSelectorKey]; ok {
+			errs = append(errs, field.Forbidden(spec.Child("selector", "matchLabels").Key(api.AdmittedSelectorKey), msg))
+		}
+		for i, e := range sel.MatchExpressions {
+			if e.Key == api.AdmittedSelectorKey {
+				errs = append(errs, field.Forbidden(spec.Child("selector", "matchExpressions").Index(i).Child("key"), msg))
+			}
+		}
+	}
+	return errs
+}
+
 // validateAdmission bounds the gate's tuning in the safe direction only.
 func validateAdmission(cs *api.CattleSet, spec *field.Path) field.ErrorList {
 	var errs field.ErrorList
@@ -206,8 +230,8 @@ func validateAdmission(cs *api.CattleSet, spec *field.Path) field.ErrorList {
 	}
 	p := spec.Child("admission")
 	if a.MarkerMaxAge != nil {
-		if a.MarkerMaxAge.Duration <= 0 {
-			errs = append(errs, field.Invalid(p.Child("markerMaxAge"), a.MarkerMaxAge.Duration.String(), "must be positive"))
+		if a.MarkerMaxAge.Duration < time.Second {
+			errs = append(errs, field.Invalid(p.Child("markerMaxAge"), a.MarkerMaxAge.Duration.String(), "must be at least 1s: the gate counts the window in whole seconds"))
 		}
 		if a.MarkerMaxAge.Duration > api.DefaultMarkerMaxAge {
 			errs = append(errs, field.Invalid(p.Child("markerMaxAge"), a.MarkerMaxAge.Duration.String(),
