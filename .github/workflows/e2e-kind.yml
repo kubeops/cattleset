@@ -1,0 +1,44 @@
+name: e2e-kind
+
+# Runs hack/e2e-kind.sh: the hub controller and the gate agent against a real API
+# server in one kind cluster (phase A of TEST.md). Kept out of ci.yml so the CI job
+# list stays in parity with kubeops.dev/petset (hack/structure-parity.sh).
+
+on:
+  pull_request:
+    branches:
+      - '*'
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  kind:
+    name: Kind
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Set up Go 1.27
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27'
+        id: go
+
+      - name: Install kind
+        uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0
+        with:
+          version: v0.33.0
+          install_only: true
+
+      - name: Run hack/e2e-kind.sh
+        run: ./hack/e2e-kind.sh
