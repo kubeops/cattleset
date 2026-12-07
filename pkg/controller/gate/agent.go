@@ -230,7 +230,11 @@ func (a *Agent) apply(ctx context.Context, svc *core.Service, d Decision, spec G
 	}
 	if flipped || reasonChanged || beatDue {
 		want.Annotations[api.AdmissionHeartbeatAnnotation] = now.UTC().Format(time.RFC3339)
-		if err := a.Patch(ctx, want, client.MergeFrom(svc), client.FieldOwner(api.GateFieldManager)); err != nil {
+		// Optimistic lock: the patch is computed against the cached Service, and a
+		// cache that has not yet seen this agent's own last write would make a
+		// revoke a no-op diff. A conflict fails the pass and the retry reads the
+		// current Service.
+		if err := a.Patch(ctx, want, client.MergeFromWithOptions(svc, client.MergeFromWithOptimisticLock{}), client.FieldOwner(api.GateFieldManager)); err != nil {
 			return false, err
 		}
 		if spec.DrainPodLabel {
