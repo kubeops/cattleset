@@ -121,6 +121,35 @@ held_for() {
 now_micro() { date -u +%Y-%m-%dT%H:%M:%S.%6NZ; }
 now_sec() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
+# scrape_metrics DESC LEASE PORT METRIC: port-forward to the pod holding the
+# leader election Lease and scrape its HTTPS metrics endpoint three ways. A token
+# bound to cattleset-metrics-reader gets 200 and METRIC, one that is not bound
+# gets 403, and no token gets 401: the endpoint authenticates (TokenReview) and
+# authorizes (SubjectAccessReview) with the RBAC the deploy/ manifests grant.
+scrape_metrics() {
+    local desc=$1 lease=$2 port=$3 metric=$4 pod code body pf
+    pod=$(kc -n cattleset-system get lease "$lease" -o jsonpath='{.spec.holderIdentity}')
+    pod=${pod%%_*}
+    [[ -n $pod ]] || fail "$desc: no leader in Lease $lease"
+    kc -n cattleset-system port-forward "pod/$pod" "$port:8443" >/dev/null 2>&1 &
+    pf=$!
+    BG_PIDS+=("$pf")
+    local start=$SECONDS
+    until curl -sk -o /dev/null "https://127.0.0.1:$port/metrics"; do
+        ((SECONDS - start > 30)) && fail "$desc: port-forward to $pod never answered"
+        sleep 1
+    done
+    code=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:$port/metrics")
+    [[ $code == 401 ]] || fail "$desc: a scrape with no token got $code, want 401"
+    code=$(curl -sk -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $METRICS_DENIED_TOKEN" "https://127.0.0.1:$port/metrics")
+    [[ $code == 403 ]] || fail "$desc: a scrape by an identity without cattleset-metrics-reader got $code, want 403"
+    body=$(curl -sk -H "Authorization: Bearer $METRICS_TOKEN" "https://127.0.0.1:$port/metrics") ||
+        fail "$desc: the authorized scrape failed"
+    grep -q "^$metric" <<<"$body" || fail "$desc: the authorized scrape has no $metric"
+    kill "$pf" 2>/dev/null || true
+    ok "$desc: 401 without a token, 403 without cattleset-metrics-reader, 200 with $metric"
+}
+
 # --- predicates over the orders-api Service (the spoke-1 stand-in) ---
 TERM='apps.k8s.appscode.com/admitted'
 svc_json() { kc -n orders get svc orders-api -o json; }
@@ -154,7 +183,10 @@ kc apply --server-side -f vendor/kubeops.dev/petset/crds/apps.k8s.appscode.com_p
 kc apply --server-side -f vendor/kubeops.dev/petset/crds/apps.k8s.appscode.com_failovergroups.yaml >/dev/null
 kc apply --server-side -f vendor/open-cluster-management.io/api/work/v1/0000_00_work.open-cluster-management.io_manifestworks.crd.yaml >/dev/null
 kc wait --for=condition=Established crd --all --timeout=60s >/dev/null
-ok "CRDs installed; slice is optional in the PlacementPolicy CRD: $(kc get crd placementpolicies.apps.k8s.appscode.com -o json | jq '[.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.clusterSpreadConstraint.required[]] | index("slice") | not')"
+kc get crd placementpolicies.apps.k8s.appscode.com -o json |
+    jq -e '(.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.clusterSpreadConstraint.required // []) | index("slice") | not' >/dev/null ||
+    fail "slice is required in the PlacementPolicy CRD"
+ok "CRDs installed; slice is optional in the PlacementPolicy CRD"
 
 log "namespaces: the application, the database, the coordination plane, and one per ManifestWork cluster"
 for ns in orders demo dc-failover spoke-1 spoke-2 hub; do kc create namespace "$ns" >/dev/null; done
@@ -380,6 +412,16 @@ svc_reason_is Admitted || fail "admission reason: $(svc_reason)"
 [[ $(svc_json | jq -r '.spec.selector.app') == orders-api ]] || fail "the real selector was lost"
 ok "the admission annotation says Admitted and the real selector is intact"
 wait_for "the heartbeat annotation is written" 20 bash -c "kubectl --context kind-${CLUSTER} -n orders get svc orders-api -o json | jq -e '.metadata.annotations[\"apps.k8s.appscode.com/admission-observed-at\"] != null'"
+
+log "metrics: the hub and the gate agent serve authenticated metrics the alert rules can read"
+kc -n cattleset-system create serviceaccount metrics-reader >/dev/null
+kc -n cattleset-system create serviceaccount metrics-denied >/dev/null
+kc create clusterrolebinding e2e-metrics-reader --clusterrole=cattleset-metrics-reader \
+    --serviceaccount=cattleset-system:metrics-reader >/dev/null
+METRICS_TOKEN=$(kc -n cattleset-system create token metrics-reader)
+METRICS_DENIED_TOKEN=$(kc -n cattleset-system create token metrics-denied)
+scrape_metrics "hub controller metrics" cattleset.k8s.appscode.com 18443 cattleset_serving_dcs
+scrape_metrics "gate agent metrics" cattleset-gate-agent.k8s.appscode.com 18444 cattleset_gate_last_evaluation_timestamp_seconds
 
 log "the hub sees the spoke: serving DCs and the member entry in the FailoverGroup (real server-side apply)"
 wait_for "status.servingDCs is [spoke-1]" 60 \
