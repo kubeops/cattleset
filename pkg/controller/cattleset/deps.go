@@ -139,6 +139,24 @@ func copyForSpoke(cs *api.CattleSet, src client.Object) (client.Object, error) {
 	return nil, fmt.Errorf("syncResources: unsupported kind %T", src)
 }
 
+// refuseCopy says why a source must not be copied to the spokes, or "" when it
+// may be. A RoleBinding that binds a Role is copied only with that Role: the
+// hub's API server checked the binding against the hub's Role, and a spoke may
+// already hold a different, broader Role of the same name, which the copy would
+// otherwise bind. Listing the Role too makes the spoke's Role the hub's.
+func refuseCopy(cs *api.CattleSet, src client.Object) string {
+	rb, ok := src.(*rbacv1.RoleBinding)
+	if !ok || rb.RoleRef.Kind != "Role" {
+		return ""
+	}
+	for _, ref := range syncRefs(cs) {
+		if ref.Group == rbacv1.GroupName && ref.Kind == "Role" && ref.Name == rb.RoleRef.Name {
+			return ""
+		}
+	}
+	return "RoleBinding " + rb.Name + " binds Role " + rb.RoleRef.Name + ", which is not in syncResources: list the Role too, so every spoke binds the hub's Role and not one that happens to share its name"
+}
+
 // depsResult is the outcome of building a herd's dependency ManifestWork.
 type depsResult struct {
 	// Work is the ManifestWork to apply to every Member cluster (its namespace is
@@ -147,6 +165,9 @@ type depsResult struct {
 	// Missing names the entries whose source is not on the hub. Their copies on the
 	// spokes are kept.
 	Missing []syncRef
+	// Refused says why an entry that exists on the hub was not copied. Its copy
+	// is not carried either, so it is removed from the spokes.
+	Refused []string
 	// Work is the deps ManifestWork as the hub holds it after the apply, with the
 	// work agent's last reported status.
 	Work *apiworkv1.ManifestWork
@@ -170,6 +191,10 @@ func (r *Reconciler) buildDeps(ctx context.Context, cs *api.CattleSet, existing 
 		err := r.reader().Get(ctx, client.ObjectKey{Namespace: cs.Namespace, Name: ref.Name}, src)
 		switch {
 		case err == nil:
+			if why := refuseCopy(cs, src); why != "" {
+				res.Refused = append(res.Refused, why)
+				continue
+			}
 			cp, cerr := copyForSpoke(cs, src)
 			if cerr != nil {
 				return res, cerr

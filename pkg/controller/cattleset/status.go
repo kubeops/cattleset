@@ -92,6 +92,8 @@ type statusFacts struct {
 	hold    bool
 	swPlan  SwitchoverPlan
 	missing map[syncRef]bool
+	// refused: why synced entries present on the hub were not copied.
+	refused map[string]bool
 	depsErr error
 	now     time.Time
 
@@ -307,6 +309,13 @@ func (r *Reconciler) writeStatus(cs *api.CattleSet, f statusFacts) {
 		setCond(cs, f.now, api.ConditionDependenciesSynced, true, "NothingToSync", "")
 	case f.depsErr != nil:
 		setUnknownCond(cs, f.now, api.ConditionDependenciesSynced, "ReadError", f.depsErr.Error())
+	case len(f.refused) > 0:
+		why := make([]string, 0, len(f.refused))
+		for w := range f.refused {
+			why = append(why, w)
+		}
+		sort.Strings(why)
+		setCond(cs, f.now, api.ConditionDependenciesSynced, false, "CopyRefused", strings.Join(why, "; "))
 	case len(f.missing) > 0:
 		names := make([]string, 0, len(f.missing))
 		for m := range f.missing {
