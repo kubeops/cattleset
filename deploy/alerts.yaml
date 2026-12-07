@@ -1,5 +1,6 @@
-# Alert rules for CattleSet, as a prometheus-operator PrometheusRule. Scrape the hub controller
-# (--metrics-bind-address) and every spoke gate agent. Thresholds assume the defaults: the OCM work
+# Alert rules for CattleSet, as a prometheus-operator PrometheusRule. Scrape the hub controller (Service
+# cattleset, job cattleset) and every spoke gate agent (Service cattleset-gate-agent, job
+# cattleset-gate-agent), both HTTPS on 8443 with a token bound to cattleset-metrics-reader. Thresholds assume the defaults: the OCM work
 # agent reports status about every 60 s and the gate agent heartbeats every 20 s, so a healthy site's
 # heartbeat reads up to about 80 s old on the hub, and a failover leaves no site serving for 1 to 2 minutes.
 apiVersion: monitoring.coreos.com/v1
@@ -12,7 +13,8 @@ spec:
   - name: cattleset.availability
     rules:
     - alert: CattleSetNotServingAnywhere
-      expr: cattleset_serving_dcs == 0
+      # A herd scaled to zero serves nowhere on purpose.
+      expr: cattleset_serving_dcs == 0 and on(namespace, name) sum by (namespace, name) (cattleset_site_desired_replicas) > 0
       for: 4m
       labels: { severity: critical }
       annotations:
@@ -48,6 +50,16 @@ spec:
           With no agent running a Service keeps its last admission, so a site can keep admitting traffic the data
           tier no longer allows. It also fires when the spoke's clock is behind or ahead of Prometheus's: compare
           the node clocks (clocks across DCs must be synchronised).
+    - alert: CattleSetGateAgentDown
+      # CattleSetGateAgentSilent cannot see an agent that is gone: its series go with it.
+      expr: sum(up{job="cattleset-gate-agent"}) == 0 or absent(up{job="cattleset-gate-agent"})
+      for: 2m
+      labels: { severity: critical }
+      annotations:
+        summary: "no gate agent replica is up on this spoke"
+        description: >-
+          Every Service keeps its last admission until an agent is back, so this site can keep admitting traffic
+          the data tier no longer allows. Check the cattleset-gate-agent pods in cattleset-system.
     - alert: CattleSetSiteHeartbeatOld
       expr: cattleset_site_gate_heartbeat_age_seconds > 120
       for: 2m

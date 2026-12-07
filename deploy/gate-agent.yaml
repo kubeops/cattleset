@@ -30,6 +30,13 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
+  # The metrics endpoint authenticates and authorizes every scrape.
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+  - apiGroups: [authorization.k8s.io]
+    resources: [subjectaccessreviews]
+    verbs: [create]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -128,16 +135,43 @@ spec:
             - --leader-election-id=cattleset-gate-agent.k8s.appscode.com
             - --gate-resync=5s
             - --health-probe-bind-address=:8081
-            - --metrics-bind-address=0
+            # cattleset_gate_last_evaluation_timestamp_seconds, which
+            # CattleSetGateAgentSilent reads; only the leader replica exports it.
+            - --metrics-bind-address=:8443
+          ports:
+            - { name: metrics, containerPort: 8443 }
           livenessProbe: { httpGet: { path: /healthz, port: 8081 } }
           readinessProbe: { httpGet: { path: /readyz, port: 8081 } }
-          # No CPU limit, so throttling never delays a revoke. The agent caches every
-          # Service and EndpointSlice in the cluster (about 75 MB on a small cluster):
-          # raise the memory limit on large clusters, an OOM-killed agent revokes nothing.
+          # No CPU limit, so throttling never delays a revoke. The agent caches the herd
+          # Services (label-scoped) and every EndpointSlice in the cluster (about 75 MB on
+          # a small cluster): raise the memory limit on large clusters, an OOM-killed
+          # agent revokes nothing.
           resources:
             requests: { cpu: 50m, memory: 128Mi }
             limits: { memory: 512Mi }
           securityContext: { runAsNonRoot: true, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true }
+---
+# Metrics over HTTPS on 8443, as on the hub: bind cattleset-metrics-reader to the
+# spoke Prometheus's ServiceAccount and scrape this Service (job
+# cattleset-gate-agent, which CattleSetGateAgentDown watches).
+apiVersion: v1
+kind: Service
+metadata:
+  name: cattleset-gate-agent
+  namespace: cattleset-system
+  labels: { app.kubernetes.io/name: cattleset, app.kubernetes.io/component: gate-agent }
+spec:
+  selector: { app.kubernetes.io/name: cattleset, app.kubernetes.io/component: gate-agent }
+  ports:
+    - { name: metrics, port: 8443, targetPort: metrics }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cattleset-metrics-reader
+rules:
+  - nonResourceURLs: [/metrics]
+    verbs: [get]
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
