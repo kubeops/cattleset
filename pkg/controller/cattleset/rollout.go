@@ -72,6 +72,9 @@ type rolloutSite struct {
 	Desired         int32
 	// Replicas is every pod the site's Deployment has, old revisions included.
 	Replicas int32
+	// Unreachable: the DC has been down (its health Lease expired) for longer
+	// than rolloutSkipDownAfter, so it cannot converge until it returns.
+	Unreachable bool
 	// ProgressReason is the reason of the spoke Deployment's Progressing
 	// condition. It is read only once the spoke has seen the current spec, so a
 	// failure of an earlier generation is never attributed to this one.
@@ -144,6 +147,15 @@ func rolloutPlan(order api.CattleRolloutOrder, maxUnavailable int32, sites []rol
 	}
 
 	for _, s := range orderSites(order, sites) {
+		// A DC that is down cannot converge, and waiting for it would keep a fix
+		// from the serving site for as long as the outage lasts. Its ManifestWork
+		// takes the template now and the work agent applies it when the DC is
+		// back; the gate keeps a returning DC closed until the marker says
+		// otherwise.
+		if s.Unreachable {
+			allowed[s.ClusterName] = true
+			continue
+		}
 		if siteConverged(s, maxUnavailable) {
 			allowed[s.ClusterName] = true
 			continue

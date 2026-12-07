@@ -35,7 +35,7 @@ All Make targets run inside `ghcr.io/appscode/golang-dev`. Docker must be runnin
 
 - `make gen` regenerate clientset plus manifests. Run after changes to `apis/apps/v1/*_types.go`.
 - `make manifests` regenerate CRDs only.
-- `make clientset` regenerate `client/` only.
+- `make update-codegen` regenerate `client/` and the deepcopy code only.
 - `make fmt`, `make lint`, `make unit-tests` / `make test` standard.
 - `make verify` verify-gen plus verify-modules; `go mod tidy && go mod vendor` must leave the tree clean.
 - `make container` build PROD, DBG, and UBI images.

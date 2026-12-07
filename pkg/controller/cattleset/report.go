@@ -247,6 +247,7 @@ func (r *Reconciler) handleSwitchover(ctx context.Context, cs *api.CattleSet, or
 	if err := r.Patch(ctx, cs, client.MergeFrom(orig)); err != nil {
 		// Without the removal the group can never be asked again; try again next pass.
 		r.event(orig, "Warning", "SwitchoverCleanupFailed", err.Error())
+		plan.CleanupPending = plan.Step == StepTimeout
 		return plan
 	}
 	switch plan.Step {

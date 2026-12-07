@@ -17,6 +17,8 @@ limitations under the License.
 package main
 
 import (
+	"os"
+
 	"kubeops.dev/cattleset/pkg/cmds"
 
 	"gomodules.xyz/logs"
@@ -27,7 +29,10 @@ import (
 
 func main() {
 	if err := realMain(); err != nil {
-		klog.Warningln(err)
+		// A failed command must exit non-zero: scripts and kubectl plugins act
+		// on the exit code (cattleset rollout undo && ...).
+		klog.Errorln(err)
+		os.Exit(1)
 	}
 }
 

@@ -55,9 +55,14 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
     verbs: [get]
-  # The webhook checks that whoever lists a Role or RoleBinding may create one.
+  # The webhook checks that whoever lists a Role or RoleBinding may create one, and
+  # the metrics endpoint authenticates (TokenReview) and authorizes
+  # (SubjectAccessReview) every scrape.
   - apiGroups: [authorization.k8s.io]
     resources: [subjectaccessreviews]
+    verbs: [create]
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
     verbs: [create]
   # Whether a dependency says its promotion is stalled (DCDRPromotionStalled).
   - apiGroups: [kubedb.com]
@@ -170,6 +175,29 @@ spec:
   selector: { app.kubernetes.io/name: cattleset, app.kubernetes.io/component: hub }
   ports:
     - { name: webhook, port: 443, targetPort: webhook }
+---
+# Metrics, served over HTTPS on 8443. Every scrape needs a bearer token whose
+# identity may get /metrics: bind cattleset-metrics-reader to Prometheus's
+# ServiceAccount. The certificate is self-signed (generated in memory at start),
+# so scrape with insecureSkipVerify.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cattleset
+  namespace: cattleset-system
+  labels: { app.kubernetes.io/name: cattleset, app.kubernetes.io/component: hub }
+spec:
+  selector: { app.kubernetes.io/name: cattleset, app.kubernetes.io/component: hub }
+  ports:
+    - { name: metrics, port: 8443, targetPort: metrics }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cattleset-metrics-reader
+rules:
+  - nonResourceURLs: [/metrics]
+    verbs: [get]
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
