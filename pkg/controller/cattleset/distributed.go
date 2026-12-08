@@ -149,7 +149,7 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 
 	// What the hub knows about ordering, and what the coordination plane says.
 	groupName := groupNameFor(pp)
-	ord, err := r.resolveOrdering(ctx, groupName)
+	ord, err := r.resolveOrdering(ctx, cs, groupName)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -294,7 +294,16 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 
 	// The planned switchover, and what this herd tells its FailoverGroup.
 	swPlan := r.handleSwitchover(ctx, cs, ord, appObs, views, members)
-	if groupName != "" && ord.Group != nil && appObs.HolderKnown() {
+	switch {
+	case groupName == "" || ord.Group == nil:
+	case cs.OwnerReportsMember():
+		// The owner reports; an entry left from memberReport Self would keep the group waiting.
+		if hasOwnEntry(ord.Group, cs) {
+			if err := r.withdrawMember(ctx, cs, groupName); err != nil {
+				log.Error(err, "withdrawing the herd's own entry from the FailoverGroup")
+			}
+		}
+	case appObs.HolderKnown():
 		if err := r.reportMember(ctx, cs, ord, appObs.Holder, views, swPlan.HandoffTo, now); err != nil {
 			if errors.Is(err, ErrHandoffUnsupported) {
 				// The report went through without the request. Surface it on the

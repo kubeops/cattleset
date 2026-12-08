@@ -236,6 +236,7 @@ func (r *Reconciler) handleSwitchover(ctx context.Context, cs *api.CattleSet, or
 		AppHolder:    appObs.Holder,
 		HolderKnown:  appObs.HolderKnown(),
 		TargetReady:  v.Healthy && v.Feedback.available >= cs.Spec.Admission.MinReady(),
+		OwnerReports: cs.OwnerReportsMember(),
 	})
 	if !plan.ClearAnnotations {
 		return plan
