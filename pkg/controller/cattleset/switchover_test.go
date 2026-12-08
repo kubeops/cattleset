@@ -58,6 +58,7 @@ func TestPlanSwitchover(t *testing.T) {
 		{"reject when any dependency disagrees", func(in *SwitchoverInput) { in.DepActiveDCs = []string{"dc-b", "dc-a"} }, StepReject, "", true},
 		{"a dependency not active anywhere cannot be moved to", func(in *SwitchoverInput) { in.DepActiveDCs = []string{""} }, StepReject, "", true},
 		{"no dependencies: any Member is fine", func(in *SwitchoverInput) { in.HasDeps, in.DepActiveDCs = false, nil }, StepRequestHandoff, "dc-b", false},
+		{"reject when the owner reports the member", func(in *SwitchoverInput) { in.OwnerReports = true }, StepReject, "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

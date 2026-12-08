@@ -143,6 +143,8 @@ The controller applies one entry per CattleSet to its group's `status.members[]`
 
 The third clause is what makes planned switchovers work. The FailoverGroup controller asks for a switchover only when every member is ready on the current Lease holder. Once the database has moved, the application on the old holder is correctly unadmitted; if that counted as not ready, the switchover would never be requested and the application's group would wait forever. On the target the dependency is local, so ready still requires real admission and `Steady` keeps its strict meaning.
 
+With `memberReport: Owner` the herd's controller owner writes the entry instead, as a KubeDB operator does for its PetSet: a workload with a leader (one active node, such as Vault) is ready on a DC only once the leader runs there, which pod readiness doesn't show. The controller then writes no entry and withdraws one left from `Self`, its ordering accepts the owner's entry in the herd's own group (any other non-CattleSet member still means `AppSharesDataGroup`), and a planned switchover on the herd is rejected, since it has no entry to carry `handoffTo`. The webhook requires a controller owner reference.
+
 ## 7. Planned switchover and failback
 
 A planned move arrives as `dr.kubedb.com/switchover-to=<dc>` on the CattleSet, set by the FailoverGroup controller or by a user. The handler is driven only by annotations and status, so a leader change resumes it:

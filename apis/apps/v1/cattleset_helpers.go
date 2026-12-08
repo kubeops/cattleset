@@ -196,6 +196,12 @@ const (
 	DefaultPrimaryLossGrace = 15 * time.Second
 )
 
+// OwnerReportsMember reports whether the herd's controller owner, not this
+// controller, writes its FailoverGroup member entry.
+func (cs *CattleSet) OwnerReportsMember() bool {
+	return cs.Spec.MemberReport == CattleMemberReportOwner
+}
+
 // MinReady returns the replicas a site needs before it is reported ready.
 func (a *CattleAdmission) MinReady() int32 {
 	if a == nil || a.MinReadyReplicas == nil {

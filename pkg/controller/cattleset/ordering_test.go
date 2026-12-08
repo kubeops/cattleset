@@ -28,6 +28,7 @@ import (
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -204,27 +205,38 @@ func TestResolveOrdering(t *testing.T) {
 		return &petsetapi.FailoverGroup{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: petsetapi.FailoverGroupSpec{DependsOn: deps}, Status: petsetapi.FailoverGroupStatus{Members: members, ActiveDC: "dc-a", Phase: petsetapi.FailoverGroupPhaseSteady}}
 	}
 	self := petsetapi.FailoverGroupMember{APIGroup: api.GroupName, Kind: "CattleSet", Namespace: "orders", Name: "orders-api"}
+	owner := petsetapi.FailoverGroupMember{APIGroup: "kubevault.com", Kind: "VaultServer", Namespace: "orders", Name: "vault"}
+	ownedHerd := func(report api.CattleMemberReport) *api.CattleSet {
+		cs := distributedHerd()
+		cs.Spec.MemberReport = report
+		cs.OwnerReferences = []metav1.OwnerReference{{APIVersion: "kubevault.com/v1alpha2", Kind: "VaultServer", Name: "vault", Controller: ptr.To(true)}}
+		return cs
+	}
 
 	cases := map[string]struct {
 		objs       []client.Object
+		herd       *api.CattleSet
 		group      string
 		unresolved string
 		deps       int
 	}{
-		"no group":                   {nil, "", "", 0},
-		"group missing":              {nil, "orders-app", ReasonFailoverGroupMissing, 0},
-		"dependency group missing":   {[]client.Object{group("orders-app", []string{"pg-docs"})}, "orders-app", ReasonDependencyUnresolved, 0},
-		"dependency without members": {[]client.Object{group("orders-app", []string{"pg-docs"}), group("pg-docs", nil)}, "orders-app", ReasonDependencyUnresolved, 0},
-		"resolved":                   {[]client.Object{group("orders-app", []string{"pg-docs"}, self), group("pg-docs", nil, pgMember())}, "orders-app", "", 1},
-		"no dependsOn":               {[]client.Object{group("orders-app", nil, self)}, "orders-app", "", 0},
-		"app shares the data group":  {[]client.Object{group("pg-docs", nil, pgMember(), self)}, "pg-docs", ReasonAppSharesDataGroup, 0},
+		"the owner's entry when the owner reports": {[]client.Object{group("vault", nil, owner)}, ownedHerd(api.CattleMemberReportOwner), "vault", "", 0},
+		"the owner's entry when the herd reports":  {[]client.Object{group("vault", nil, owner, self)}, ownedHerd(api.CattleMemberReportSelf), "vault", ReasonAppSharesDataGroup, 0},
+		"another kind when the owner reports":      {[]client.Object{group("vault", nil, owner, pgMember())}, ownedHerd(api.CattleMemberReportOwner), "vault", ReasonAppSharesDataGroup, 0},
+		"no group":                                 {nil, nil, "", "", 0},
+		"group missing":                            {nil, nil, "orders-app", ReasonFailoverGroupMissing, 0},
+		"dependency group missing":                 {[]client.Object{group("orders-app", []string{"pg-docs"})}, nil, "orders-app", ReasonDependencyUnresolved, 0},
+		"dependency without members":               {[]client.Object{group("orders-app", []string{"pg-docs"}), group("pg-docs", nil)}, nil, "orders-app", ReasonDependencyUnresolved, 0},
+		"resolved":                                 {[]client.Object{group("orders-app", []string{"pg-docs"}, self), group("pg-docs", nil, pgMember())}, nil, "orders-app", "", 1},
+		"no dependsOn":                             {[]client.Object{group("orders-app", nil, self)}, nil, "orders-app", "", 0},
+		"app shares the data group":                {[]client.Object{group("pg-docs", nil, pgMember(), self)}, nil, "pg-docs", ReasonAppSharesDataGroup, 0},
 		// PetSet is in the CattleSet API group but is a data tier.
-		"app shares a PetSet group": {[]client.Object{group("ps", nil, petsetapi.FailoverGroupMember{APIGroup: api.GroupName, Kind: "PetSet", Namespace: "db", Name: "ps"}, self)}, "ps", ReasonAppSharesDataGroup, 0},
+		"app shares a PetSet group": {[]client.Object{group("ps", nil, petsetapi.FailoverGroupMember{APIGroup: api.GroupName, Kind: "PetSet", Namespace: "db", Name: "ps"}, self)}, nil, "ps", ReasonAppSharesDataGroup, 0},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			r := &Reconciler{Client: fake.NewClientBuilder().WithScheme(sch).WithObjects(tc.objs...).Build()}
-			ord, err := r.resolveOrdering(context.Background(), tc.group)
+			ord, err := r.resolveOrdering(context.Background(), tc.herd, tc.group)
 			if err != nil {
 				t.Fatal(err)
 			}
