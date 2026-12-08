@@ -65,6 +65,8 @@ type SwitchoverInput struct {
 	HolderKnown bool
 	// TargetReady: the target site is healthy and has the replicas it needs.
 	TargetReady bool
+	// OwnerReports: memberReport is Owner, so the herd has no entry to carry handoffTo.
+	OwnerReports bool
 }
 
 // SwitchoverPlan is the handler's decision. It is a function of annotations and
@@ -103,6 +105,9 @@ func PlanSwitchover(in SwitchoverInput) SwitchoverPlan {
 	}
 	if in.Abort {
 		return SwitchoverPlan{Step: StepAbort, Message: "switchover aborted on request", ClearAnnotations: true}
+	}
+	if in.OwnerReports {
+		return SwitchoverPlan{Step: StepReject, Message: "the herd's owner reports its FailoverGroup member (memberReport Owner), so the herd cannot request the handoff; move the group's Lease with dr-controlplane", ClearAnnotations: true}
 	}
 	if !in.Started.IsZero() && in.Now.Sub(in.Started) > SwitchoverTimeout {
 		return SwitchoverPlan{Step: StepTimeout, Message: "switchover timed out", ClearAnnotations: true}

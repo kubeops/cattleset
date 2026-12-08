@@ -28,6 +28,8 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -102,7 +104,7 @@ func groupNameFor(pp *petsetapi.PlacementPolicy) string {
 // members yet, makes the ordering unresolved, which renders a closed gate: "no
 // members" is also exactly what the controller sees before the database operator
 // has reported, and that must never read as "nothing to wait for".
-func (r *Reconciler) resolveOrdering(ctx context.Context, groupName string) (Ordering, error) {
+func (r *Reconciler) resolveOrdering(ctx context.Context, cs *api.CattleSet, groupName string) (Ordering, error) {
 	ord := Ordering{GroupName: groupName}
 	if groupName == "" {
 		return ord, nil
@@ -121,6 +123,9 @@ func (r *Reconciler) resolveOrdering(ctx context.Context, groupName string) (Ord
 	// member with no ordering behind it. Compare the kind too: PetSet, a data-tier
 	// workload, shares the CattleSet API group.
 	for _, m := range g.Status.Members {
+		if isOwnerEntry(cs, m) {
+			continue
+		}
 		if m.APIGroup != api.GroupName || m.Kind != api.ResourceKindCattleSet {
 			ord.Unresolved = ReasonAppSharesDataGroup
 			ord.Message = "FailoverGroup " + groupName + " also holds " + m.Kind + " " + m.Namespace + "/" + m.Name + "; an application needs its own group that dependsOn the data group"
@@ -335,4 +340,28 @@ func activeSet(members []string, appObs LeaseObservation, depObs []LeaseObservat
 		}
 	}
 	return active, !known
+}
+
+// isOwnerEntry reports whether m is the entry of the herd's controller owner,
+// which reports for the herd when memberReport is Owner.
+func isOwnerEntry(cs *api.CattleSet, m petsetapi.FailoverGroupMember) bool {
+	if cs == nil || !cs.OwnerReportsMember() {
+		return false
+	}
+	ref := metav1.GetControllerOf(cs)
+	if ref == nil {
+		return false
+	}
+	gv, err := schema.ParseGroupVersion(ref.APIVersion)
+	return err == nil && m.APIGroup == gv.Group && m.Kind == ref.Kind && m.Namespace == cs.Namespace && m.Name == ref.Name
+}
+
+// hasOwnEntry reports whether g still holds this herd's own CattleSet entry.
+func hasOwnEntry(g *petsetapi.FailoverGroup, cs *api.CattleSet) bool {
+	for _, m := range g.Status.Members {
+		if m.APIGroup == api.GroupName && m.Kind == api.ResourceKindCattleSet && m.Namespace == cs.Namespace && m.Name == cs.Name {
+			return true
+		}
+	}
+	return false
 }

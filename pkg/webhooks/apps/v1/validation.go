@@ -385,6 +385,9 @@ func validateNonDistributed(cs *api.CattleSet, spec *field.Path) field.ErrorList
 	if cs.Spec.DisruptionBudget != nil {
 		errs = append(errs, field.Forbidden(spec.Child("disruptionBudget"), "disruptionBudget is only allowed when distributed is true: a non-distributed herd renders no PodDisruptionBudget"))
 	}
+	if cs.Spec.MemberReport != "" {
+		errs = append(errs, field.Forbidden(spec.Child("memberReport"), "memberReport is only allowed when distributed is true: a non-distributed herd has no FailoverGroup"))
+	}
 	if t := cs.Spec.Traffic; t != nil {
 		if t.GSLB != nil {
 			errs = append(errs, field.Forbidden(spec.Child("traffic", "gslb"), "traffic.gslb is only allowed when distributed is true"))
@@ -408,6 +411,11 @@ func validateDistributed(cs *api.CattleSet, refs resolvedRefs, spec *field.Path)
 	} else if refs.pp != nil && refs.pp.Spec.ClusterSpreadConstraint == nil {
 		errs = append(errs, field.Invalid(spec.Child("podPlacementPolicy"), cs.Spec.PodPlacementPolicy.Name,
 			"the referenced PlacementPolicy has no clusterSpreadConstraint (required for a distributed CattleSet)"))
+	}
+
+	if cs.OwnerReportsMember() && metav1.GetControllerOf(cs) == nil {
+		errs = append(errs, field.Invalid(spec.Child("memberReport"), cs.Spec.MemberReport,
+			"Owner needs a controller owner reference: the owner reports the herd in its FailoverGroup"))
 	}
 
 	mode := effectiveMode(cs)

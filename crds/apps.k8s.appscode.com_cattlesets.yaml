@@ -804,6 +804,18 @@ spec:
                       type: object
                     type: array
                 type: object
+              memberReport:
+                description: |-
+                  MemberReport says who writes this herd's entry in its FailoverGroup's
+                  status. Self (the default): this controller, for an application. Owner: the
+                  herd's controller owner, as a KubeDB operator does for its PetSet, for a
+                  workload with a leader whose readiness pods alone don't show (one active
+                  node). The controller then writes no entry, accepts the owner's entry in the
+                  herd's group, and rejects a planned switchover on the herd.
+                enum:
+                - Self
+                - Owner
+                type: string
               minReadySeconds:
                 description: |-
                   Minimum number of seconds for which a newly created pod should be
