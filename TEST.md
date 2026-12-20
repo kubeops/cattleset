@@ -29,6 +29,8 @@ These need a real cluster, and are listed in `DESIGN.md` section 14: the databas
 
 `hack/e2e-kind.sh` stands up one kind cluster as a hub and a spoke at once, with the OCM `ManifestWork` CRD and petset's CRDs installed but no OCM agents, and plays the parts nothing else supplies: it applies the ManifestWork's Service the way the work agent would, writes the marker ConfigMaps by hand, and fakes the database Service and its EndpointSlice. It exercises what fakes cannot: real server-side apply of the FailoverGroup member entry, the agent's label-scoped cache and RBAC, leader election, and real patch semantics. With `DRC_BIN` pointing at a `dr-controlplane` built from its `dc-dr-refresh` branch it also runs phase B: the database group moves, the FailoverGroup controller asks the herd to switch over, the herd sets `handoffTo`, dr-controlplane writes `handoff-to`, and the script (standing in for the per-DC agents) moves the Lease. It is not the joined DC-DR path; that needs OCM, the per-DC agents and a database. Do not edit the script while it runs: bash reads a script incrementally, so run a copy if you are changing it.
 
+CI runs phase A on every pull request and on master (`.github/workflows/e2e-kind.yml`, a workflow of its own so `ci.yml` keeps its job list in parity with petset). The script deletes its kind cluster on exit; `KEEP=1` keeps it for inspection.
+
 ## The three-cluster e2e matrix
 
 Two Member clusters plus the Arbiter hub, OCM, dr-controlplane (hub controller and per-DC agents), and a DC-DR Postgres. To run once the harness is up:
