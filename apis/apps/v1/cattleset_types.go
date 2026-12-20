@@ -169,6 +169,16 @@ type CattleSetSpec struct {
 	// +optional
 	Admission *CattleAdmission `json:"admission,omitempty"`
 
+	// RolloutOnSyncChange makes a change to a synced ConfigMap or Secret roll the
+	// pods, the way a checksum annotation does in a Helm chart. The controller
+	// hashes the data of every synced ConfigMap and Secret, stamps the hash on
+	// the pod template (apps.k8s.appscode.com/sync-hash) and so rolls the sites in
+	// the usual order, each site only after its own copies are applied. Off by
+	// default: updated copies are applied and pods are not restarted. Requires
+	// distributed and a ConfigMap or Secret in syncResources.
+	// +optional
+	RolloutOnSyncChange bool `json:"rolloutOnSyncChange,omitempty"`
+
 	// DisruptionBudget tunes the PodDisruptionBudget rendered in every site.
 	// Unset, each site gets maxUnavailable from the rollout strategy (1 by
 	// default). Allowed only when distributed.
@@ -181,7 +191,7 @@ type CattleSetSpec struct {
 	// Allowed kinds: ConfigMap, Secret, ServiceAccount (image pull secrets are
 	// Secrets). Updates are copied; pods are not restarted.
 	// +optional
-	SyncResources []core.TypedLocalObjectReference `json:"syncResources,omitempty"`
+	SyncResources []CattleSyncRef `json:"syncResources,omitempty"`
 
 	// Gates is REMOVED. Which data tiers a herd depends on is declared by the
 	// FailoverGroup its placement policy references (dependsOn). Any CattleSet
@@ -414,6 +424,20 @@ type CattleService struct {
 	// LoadBalancerClass selects a load balancer implementation. LoadBalancer only.
 	// +optional
 	LoadBalancerClass *string `json:"loadBalancerClass,omitempty"`
+}
+
+// CattleSyncRef names one object in the CattleSet's namespace on the hub. It is
+// core's TypedLocalObjectReference with apiGroup optional: the core type has no
+// omitempty on apiGroup, so an entry written without it was stored as null,
+// which the CRD schema rejects, and every entry had to say apiGroup: "".
+type CattleSyncRef struct {
+	// APIGroup must be empty (the core group): only core kinds are synced.
+	// +optional
+	APIGroup *string `json:"apiGroup,omitempty"`
+	// Kind is ConfigMap, Secret or ServiceAccount.
+	Kind string `json:"kind"`
+	// Name is the object's name.
+	Name string `json:"name"`
 }
 
 type CattleDrain struct {

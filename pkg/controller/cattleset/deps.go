@@ -18,6 +18,8 @@ package cattleset
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 
@@ -119,6 +121,9 @@ type depsResult struct {
 	// Missing names the entries whose source is not on the hub. Their copies on the
 	// spokes are kept.
 	Missing []syncRef
+	// Work is the deps ManifestWork as the hub holds it after the apply, with the
+	// work agent's last reported status.
+	Work *apiworkv1.ManifestWork
 }
 
 // buildDeps reads every listed object from the hub namespace. A source that is
@@ -218,6 +223,86 @@ func buildDepsManifestWork(cs *api.CattleSet, cluster string, objs []client.Obje
 			DeleteOption:    &apiworkv1.DeleteOption{PropagationPolicy: apiworkv1.DeletePropagationPolicyTypeSelectivelyOrphan, SelectivelyOrphan: &apiworkv1.SelectivelyOrphan{OrphaningRules: []apiworkv1.OrphaningRule{{Resource: "namespaces", Name: cs.Namespace}}}},
 		},
 	}, nil
+}
+
+// depsCurrent reports whether the work agent has applied the deps ManifestWork's
+// current generation: Applied is True and was recorded for this generation, not
+// for an earlier one that the hub has since changed.
+func depsCurrent(mw *apiworkv1.ManifestWork) bool {
+	if mw == nil {
+		return false
+	}
+	c := meta.FindStatusCondition(mw.Status.Conditions, apiworkv1.WorkApplied)
+	return c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration >= mw.Generation
+}
+
+// syncHash hashes the data of every synced ConfigMap and Secret. The hash is
+// salted with the CattleSet's UID and covers keys and values, so any data change
+// changes it, a ServiceAccount (which has no data) does not, and key order does
+// not. A source that is not on the hub hashes as missing, so a deleted Secret
+// whose copy the spokes keep does not churn the pods more than once. A read
+// error is returned, never hashed: it must not look like a change.
+func (r *Reconciler) syncHash(ctx context.Context, cs *api.CattleSet) (string, error) {
+	h := sha256.New()
+	put := func(format string, args ...any) { _, _ = fmt.Fprintf(h, format, args...) }
+	put("%s\n", cs.UID)
+	for _, ref := range syncRefs(cs) {
+		if ref.Kind != "ConfigMap" && ref.Kind != "Secret" {
+			continue
+		}
+		put("%s\n", ref.String())
+		var data map[string][]byte
+		src := syncKinds[ref.Kind].newObj()
+		err := r.reader().Get(ctx, client.ObjectKey{Namespace: cs.Namespace, Name: ref.Name}, src)
+		switch {
+		case apierrors.IsNotFound(err):
+			put("missing\n")
+			continue
+		case err != nil:
+			return "", err
+		}
+		switch o := src.(type) {
+		case *core.ConfigMap:
+			data = map[string][]byte{}
+			for k, v := range o.Data {
+				data["d/"+k] = []byte(v)
+			}
+			for k, v := range o.BinaryData {
+				data["b/"+k] = v
+			}
+		case *core.Secret:
+			data = map[string][]byte{}
+			for k, v := range o.Data {
+				data["d/"+k] = v
+			}
+		}
+		keys := make([]string, 0, len(data))
+		for k := range data {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			sum := sha256.Sum256(data[k])
+			put("%s=%x\n", k, sum)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16], nil
+}
+
+// stampSyncHash puts the synced-data hash on this reconcile's pod template, so it
+// is part of the template revision.
+func (r *Reconciler) stampSyncHash(ctx context.Context, cs *api.CattleSet) error {
+	hash, err := r.syncHash(ctx, cs)
+	if err != nil {
+		return err
+	}
+	ann := map[string]string{}
+	for k, v := range cs.Spec.Template.Annotations {
+		ann[k] = v
+	}
+	ann[api.SyncHashAnnotation] = hash
+	cs.Spec.Template.Annotations = ann
+	return nil
 }
 
 // depsApplied reports whether the deps ManifestWork is applied on its cluster.

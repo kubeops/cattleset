@@ -274,7 +274,7 @@ func TestReconcileDeliversPodDependencies(t *testing.T) {
 	sa := &core.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "orders", Name: "orders"}, Secrets: []core.ObjectReference{{Name: "token"}}}
 	h := newHarness(t, "spoke-1", "spoke-1", cm, sec, sa)
 	cs := h.cs()
-	cs.Spec.SyncResources = []core.TypedLocalObjectReference{{Kind: "ConfigMap", Name: "orders-cfg"}, {Kind: "Secret", Name: "orders-db"}, {Kind: "ServiceAccount", Name: "orders"}}
+	cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "ConfigMap", Name: "orders-cfg"}, {Kind: "Secret", Name: "orders-db"}, {Kind: "ServiceAccount", Name: "orders"}}
 	if err := h.c.Update(ctx, cs); err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +331,7 @@ func TestReconcileKeepsCopiesWhenASourceIsMissing(t *testing.T) {
 	sec := &core.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "orders", Name: "orders-db"}, Data: map[string][]byte{"password": []byte("s3cret")}}
 	h := newHarness(t, "spoke-1", "spoke-1", sec)
 	cs := h.cs()
-	cs.Spec.SyncResources = []core.TypedLocalObjectReference{{Kind: "Secret", Name: "orders-db"}}
+	cs.Spec.SyncResources = []api.CattleSyncRef{{Kind: "Secret", Name: "orders-db"}}
 	if err := h.c.Update(ctx, cs); err != nil {
 		t.Fatal(err)
 	}
