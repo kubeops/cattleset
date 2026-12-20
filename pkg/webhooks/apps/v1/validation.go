@@ -27,6 +27,7 @@ import (
 
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -114,6 +115,7 @@ func ValidateCattleSet(cs *api.CattleSet, refs resolvedRefs) field.ErrorList {
 	errs = append(errs, validateTraffic(cs, spec)...)
 	errs = append(errs, validateAdmission(cs, spec)...)
 	errs = append(errs, validateSyncResources(cs, spec)...)
+	errs = append(errs, validateDisruptionBudget(cs, spec)...)
 
 	if cs.Spec.Distributed {
 		errs = append(errs, validateDistributed(cs, refs, spec)...)
@@ -235,6 +237,39 @@ func validateSyncResources(cs *api.CattleSet, spec *field.Path) field.ErrorList 
 	return errs
 }
 
+// validateDisruptionBudget keeps the per-site PodDisruptionBudget well formed:
+// the API server rejects a budget with both bounds, and a rejected budget would
+// fail the whole site's ManifestWork instead of the herd's own admission.
+func validateDisruptionBudget(cs *api.CattleSet, spec *field.Path) field.ErrorList {
+	b := cs.Spec.DisruptionBudget
+	if b == nil {
+		return nil
+	}
+	var errs field.ErrorList
+	p := spec.Child("disruptionBudget")
+	if b.Disabled && (b.MinAvailable != nil || b.MaxUnavailable != nil) {
+		errs = append(errs, field.Invalid(p.Child("disabled"), true, "cannot be combined with minAvailable or maxUnavailable"))
+	}
+	if b.MinAvailable != nil && b.MaxUnavailable != nil {
+		errs = append(errs, field.Invalid(p.Child("maxUnavailable"), b.MaxUnavailable.String(), "minAvailable and maxUnavailable are mutually exclusive"))
+	}
+	for _, f := range []struct {
+		name string
+		v    *intstr.IntOrString
+	}{{"minAvailable", b.MinAvailable}, {"maxUnavailable", b.MaxUnavailable}} {
+		name, v := f.name, f.v
+		if v == nil {
+			continue
+		}
+		if _, err := intstr.GetScaledValueFromIntOrPercent(v, 100, true); err != nil {
+			errs = append(errs, field.Invalid(p.Child(name), v.String(), "must be a non-negative integer or a percentage such as 50%"))
+		} else if v.Type == intstr.Int && v.IntVal < 0 {
+			errs = append(errs, field.Invalid(p.Child(name), v.String(), "must not be negative"))
+		}
+	}
+	return errs
+}
+
 func validateNonDistributed(cs *api.CattleSet, spec *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	// distributed:false forbids the whole DC/DR extension except a
@@ -253,6 +288,9 @@ func validateNonDistributed(cs *api.CattleSet, spec *field.Path) field.ErrorList
 	}
 	if len(cs.Spec.SyncResources) > 0 {
 		errs = append(errs, field.Forbidden(spec.Child("syncResources"), "syncResources is only allowed when distributed is true: a non-distributed herd runs in the namespace the objects are in"))
+	}
+	if cs.Spec.DisruptionBudget != nil {
+		errs = append(errs, field.Forbidden(spec.Child("disruptionBudget"), "disruptionBudget is only allowed when distributed is true: a non-distributed herd renders no PodDisruptionBudget"))
 	}
 	if t := cs.Spec.Traffic; t != nil {
 		if t.GSLB != nil {

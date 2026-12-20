@@ -227,7 +227,13 @@ func (r *Reconciler) writeStatus(cs *api.CattleSet, f statusFacts) {
 	// still runs an older revision is not converged, and when propagation is held
 	// the condition says so and why, instead of reporting Converged.
 	rolledOut, lagging := rolloutState(f.rollout, f.maxUnavailable)
+	failed := rolloutFailedSites(f.rollout, f.maxUnavailable)
 	switch {
+	case len(failed) > 0:
+		// The same reason a Deployment reports. The sequence already stops at the
+		// failed site, so a bad template does not reach the next one.
+		setCond(cs, f.now, api.ConditionProgressing, false, reasonProgressDeadlineExceeded,
+			"rollout exceeded progressDeadlineSeconds on: "+strings.Join(failed, ", "))
 	case !rolledOut && f.rolloutHold != "":
 		setCond(cs, f.now, api.ConditionProgressing, true, "RolloutHeld",
 			"template propagation is held ("+f.rolloutHold+"); sites not on the current revision: "+strings.Join(lagging, ", "))
