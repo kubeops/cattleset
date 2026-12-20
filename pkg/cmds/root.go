@@ -31,6 +31,7 @@ func NewRootCmd() *cobra.Command {
 
 	ctx := genericapiserver.SetupSignalContext()
 	rootCmd.AddCommand(NewCmdRun(ctx))
+	rootCmd.AddCommand(NewCmdRollout(ctx))
 
 	return rootCmd
 }
