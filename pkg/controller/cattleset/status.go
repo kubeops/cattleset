@@ -17,6 +17,7 @@ limitations under the License.
 package cattleset
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -97,6 +98,9 @@ type statusFacts struct {
 	stalled      bool
 	stalledKnown bool
 
+	// heartbeatStaleAfter is the bound a site's gate heartbeat is judged by.
+	heartbeatStaleAfter time.Duration
+
 	// rollout is every Member site's rollout view, rolloutHold why template
 	// propagation is held ("" when it is not).
 	rollout        []rolloutSite
@@ -133,6 +137,7 @@ func (r *Reconciler) writeStatus(cs *api.CattleSet, f statusFacts) {
 	var serving []string
 	converged := true
 	gateAgentStale := false
+	var staleSites []string
 
 	for _, site := range f.sites {
 		ss := api.CattleSiteStatus{
@@ -165,6 +170,7 @@ func (r *Reconciler) writeStatus(cs *api.CattleSet, f statusFacts) {
 			}
 			if f.derived.Gate != nil && v.Healthy && v.HeartbeatStale {
 				gateAgentStale = true
+				staleSites = append(staleSites, site.ClusterName)
 			}
 		}
 		siteStatuses = append(siteStatuses, ss)
@@ -290,7 +296,11 @@ func (r *Reconciler) writeStatus(cs *api.CattleSet, f statusFacts) {
 
 	setCond(cs, f.now, api.ConditionSwitchoverInProgress, f.swPlan.Active(), ifElse(f.swPlan.Step == StepNone, "NoSwitchover", string(f.swPlan.Step)), f.swPlan.Message)
 	setCond(cs, f.now, api.ConditionCapacityHeld, f.hold, ifElse(f.hold, "PrimaryNotEstablished", "PrimaryEstablished"), ifElse(f.hold, "the Lease holder cannot be established; capacity is held at its last value", ""))
-	setCond(cs, f.now, api.ConditionGateAgentStale, gateAgentStale, ifElse(gateAgentStale, "HeartbeatStale", "Heartbeating"), "")
+	staleMsg := ""
+	if gateAgentStale {
+		staleMsg = fmt.Sprintf("no admission heartbeat for over %s from the gate agent on %s: that site keeps its last admission state; check the cattleset-gate-agent pods there", f.heartbeatStaleAfter, strings.Join(staleSites, ", "))
+	}
+	setCond(cs, f.now, api.ConditionGateAgentStale, gateAgentStale, ifElse(gateAgentStale, "HeartbeatStale", "Heartbeating"), staleMsg)
 
 	switch refs := syncRefs(cs); {
 	case len(refs) == 0:
