@@ -70,20 +70,36 @@ type rolloutSite struct {
 	Updated         int32
 	Available       int32
 	Desired         int32
+	// Replicas is every pod the site's Deployment has, old revisions included.
+	Replicas int32
 }
 
-// siteConverged reports whether a site has fully taken the target revision: its
-// Deployment reports the new revision, every desired replica is updated, and
-// availability is within the strategy's maxUnavailable. Because the admission
-// gate does not touch pod readiness, a standby's rollout converges normally.
+// siteConverged reports whether a site has fully taken the target revision, the
+// way kubectl rollout status decides it: the Deployment carries the new revision,
+// every desired replica is updated, no pod of an older revision is left, and the
+// updated pods are available (within the strategy's maxUnavailable, but at least
+// one). Because the admission gate does not touch pod readiness, a standby's
+// rollout converges normally.
+//
+// "Updated" alone is not enough: a new pod that cannot start (a bad image) is
+// counted as updated while an old pod is still the available one. With one
+// replica and maxUnavailable 1 the old bound was zero, so the standby read as
+// converged at once and the bad template went on to the serving site.
 func siteConverged(s rolloutSite, maxUnavailable int32) bool {
 	if s.CurrentRevision != s.TargetRevision {
 		return false
 	}
-	if s.Updated < s.Desired {
+	if s.Updated < s.Desired || s.Replicas > s.Updated {
 		return false
 	}
-	return s.Available >= s.Desired-maxUnavailable
+	if s.Desired == 0 {
+		return true
+	}
+	need := s.Desired - maxUnavailable
+	if need < 1 {
+		need = 1
+	}
+	return s.Available >= need
 }
 
 // rolloutPlan decides which sites may move to the target revision this pass,

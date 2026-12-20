@@ -38,10 +38,19 @@ import (
 )
 
 const (
-	// heartbeatStaleAfter is how long a site's admission heartbeat may be silent
-	// before the gate agent is considered gone: three of the agent's default
-	// heartbeats (20 s).
-	heartbeatStaleAfter = 60 * time.Second
+	// DefaultHeartbeatStaleAfter is how old a site's admission heartbeat may look
+	// on the hub before the gate agent is considered gone.
+	//
+	// The hub never sees the heartbeat directly: the OCM work agent copies it into
+	// the ManifestWork's status feedback on its own status sync period (about 60 s
+	// on the lab's v1.3.1 agent), and the gate agent rewrites it every 20 s. Seen
+	// from the hub, a healthy heartbeat is therefore up to sync period plus 20 s
+	// old (104 s measured on the lab). The old 60 s bound made GateAgentStale flap
+	// with every agent running, and every flap read the serving site as not
+	// admitted and its member as not ready. Admission itself is spoke-local and
+	// never depends on this bound; it only decides how soon the hub notices a dead
+	// agent.
+	DefaultHeartbeatStaleAfter = 180 * time.Second
 	// minRequeue and maxRequeue bound the timer that re-reads Leases for expiry.
 	minRequeue = 2 * time.Second
 	maxRequeue = 30 * time.Second
@@ -52,6 +61,13 @@ func (r *Reconciler) now() time.Time {
 		return r.Now()
 	}
 	return time.Now()
+}
+
+func (r *Reconciler) heartbeatStaleAfter() time.Duration {
+	if r.HeartbeatStaleAfter > 0 {
+		return r.HeartbeatStaleAfter
+	}
+	return DefaultHeartbeatStaleAfter
 }
 
 func (r *Reconciler) lease(ctx context.Context, name string) LeaseObservation {
@@ -125,10 +141,8 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 		appObs = r.lease(ctx, primaryLeaseName(groupName))
 	}
 	var depObs []LeaseObservation
-	for _, dg := range ord.DepGroups {
-		if dg.Found {
-			depObs = append(depObs, r.lease(ctx, primaryLeaseName(dg.Name)))
-		}
+	for _, dg := range foundDepGroups(ord) {
+		depObs = append(depObs, r.lease(ctx, primaryLeaseName(dg.Name)))
 	}
 	health := map[string]LeaseObservation{}
 	for _, m := range members {
@@ -159,6 +173,25 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 	}
 	desired := ComputePosture(in)
 
+	// Capacity is decided; from here on the hub's view of admission is corrected
+	// for the feedback lag after a gated Lease moved.
+	settling := false
+	if d.Gate != nil {
+		leases := map[string]LeaseObservation{}
+		if groupName != "" {
+			leases[primaryLeaseName(groupName)] = appObs
+		}
+		for i, dg := range foundDepGroups(ord) {
+			leases[primaryLeaseName(dg.Name)] = depObs[i]
+		}
+		for _, name := range gateLeases(d.Gate) {
+			if _, ok := leases[name]; !ok {
+				leases[name] = r.lease(ctx, name)
+			}
+		}
+		settling = settleAdmission(views, d.Gate, leases)
+	}
+
 	// Distribution flip (false to true): keep the incumbent site active until
 	// every site is ready, so enabling DR under load drops no endpoints.
 	incumbent, enabling := r.adoptionState(ctx, cs, in, desired)
@@ -174,12 +207,22 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 
 	// Rollout sequencing. A paused herd, a switchover or an unsettled failover
 	// holds template propagation; capacity and admission are never held.
-	switchoverTarget := cs.Annotations[api.AnnSwitchoverTo]
-	holdRollout := switchoverTarget != "" || (ord.Group != nil && ord.Group.Status.Phase != "" && ord.Group.Status.Phase != petsetapi.FailoverGroupPhaseSteady)
+	holdReason := rolloutHoldReason(cs, ord)
+	if holdReason == "" && settling {
+		holdReason = holdAdmissionSettling
+	}
 	maxUnavailable := r.maxUnavailableOf(cs)
-	plan := rolloutPlan(cs.Spec.RolloutOrder, maxUnavailable, r.gatherRolloutSites(cs, sites, views), cs.Spec.Paused || holdRollout)
+	rollSites := r.gatherRolloutSites(cs, sites, views)
+	plan := rolloutPlan(cs.Spec.RolloutOrder, maxUnavailable, rollSites, holdReason != "")
 
 	servingDC := firstAdmitted(views, members)
+	// The GSLB primary is where traffic is admitted now; while no site is
+	// admitted (mid-move) it stays on the herd's Lease holder rather than being
+	// rendered empty, which k8gb's failover strategy does not accept.
+	primaryDC := servingDC
+	if primaryDC == "" && appObs.HolderKnown() {
+		primaryDC = appObs.Holder
+	}
 	var depsErr error
 	missing := map[syncRef]bool{}
 	for _, site := range sites {
@@ -195,7 +238,7 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 				missing[m] = true
 			}
 		}
-		if err := r.applySiteManifestWork(ctx, cs, site, d.Gate, d.Mode, servingDC, plan[site.ClusterName]); err != nil {
+		if err := r.applySiteManifestWork(ctx, cs, site, d.Gate, d.Mode, primaryDC, plan[site.ClusterName]); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -218,6 +261,7 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 	r.writeStatus(cs, statusFacts{
 		pp: pp, rules: rules, ord: ord, derived: d, appObs: appObs, health: health,
 		views: views, sites: sites, hold: hold, swPlan: swPlan,
+		rollout: rollSites, rolloutHold: holdReason, maxUnavailable: maxUnavailable,
 		missing: missing, depsErr: depsErr, now: now,
 		stalled: stalled, stalledKnown: stalledKnown,
 	})
@@ -225,6 +269,32 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: nextWake(now, append(append([]LeaseObservation{appObs}, depObs...), healthList(health)...))}, nil
+}
+
+// rolloutHoldReason says why template propagation is held, or "" when it is not.
+//
+// It holds while the herd is paused, while a planned switchover is under way, and
+// while a data tier the herd depends on is moving (a dependency group that is not
+// Steady): those are the windows in which the site about to serve may change.
+//
+// It never holds on the herd's own group phase. The herd's own group is not
+// Steady exactly when the herd is not ready, and the most common reason a herd
+// is not ready is its own template (a bad image or setting). Holding on that
+// would keep the fix from ever reaching the sites, and only deleting the herd
+// would recover.
+func rolloutHoldReason(cs *api.CattleSet, ord Ordering) string {
+	switch {
+	case cs.Spec.Paused:
+		return "Paused"
+	case cs.Annotations[api.AnnSwitchoverTo] != "":
+		return "SwitchoverInProgress"
+	}
+	for _, dg := range ord.DepGroups {
+		if dg.Found && dg.Phase != "" && dg.Phase != petsetapi.FailoverGroupPhaseSteady {
+			return "DependencyMoving"
+		}
+	}
+	return ""
 }
 
 // memberClusters returns the Member cluster names (a Witness rule is an Arbiter).
@@ -335,7 +405,7 @@ func postureInput(cs *api.CattleSet, rules []petsetapi.DistributionRule, mode ap
 // applySiteManifestWork renders the site's Deployment, Service, PDB and traffic
 // objects, packs them into a ManifestWork, and server-side-applies it to the hub
 // with a single field manager.
-func (r *Reconciler) applySiteManifestWork(ctx context.Context, cs *api.CattleSet, site SiteDesired, spec *gate.GateSpec, mode api.CattleMode, servingDC string, allowUpdate bool) error {
+func (r *Reconciler) applySiteManifestWork(ctx context.Context, cs *api.CattleSet, site SiteDesired, spec *gate.GateSpec, mode api.CattleMode, primaryDC string, allowUpdate bool) error {
 	dep, err := r.siteDeployment(ctx, cs, site, allowUpdate)
 	if err != nil {
 		return err
@@ -352,14 +422,39 @@ func (r *Reconciler) applySiteManifestWork(ctx context.Context, cs *api.CattleSe
 	if pdb := renderPDB(cs, site); pdb != nil {
 		objs = append(objs, pdb)
 	}
+
+	mw, err := buildManifestWork(cs, site, objs, spec != nil)
+	if err != nil {
+		return err
+	}
+	if err := r.Patch(ctx, mw, client.Apply, client.FieldOwner(api.FieldManager), client.ForceOwnership); err != nil {
+		return err
+	}
+	return r.applyTrafficWork(ctx, cs, site.ClusterName, mode, primaryDC)
+}
+
+// applyTrafficWork applies the site's optional traffic objects (HTTPRoute, k8gb
+// Gslb) in a ManifestWork of their own, or deletes it when there are none.
+//
+// They are kept out of the site's main ManifestWork on purpose: a site's health
+// is read from that work's Applied and Available conditions, and OCM reports
+// Applied=False for a whole work when any one manifest cannot be applied (the
+// Gateway API or k8gb CRD missing on a spoke, or a rejected object). One optional
+// object would then make the site read as unhealthy, so the herd would report
+// nothing ready or admitted there.
+func (r *Reconciler) applyTrafficWork(ctx context.Context, cs *api.CattleSet, cluster string, mode api.CattleMode, primaryDC string) error {
+	var objs []client.Object
 	if hr := renderHTTPRoute(cs); hr != nil {
 		objs = append(objs, hr)
 	}
-	if gslb := renderGslb(cs, mode, servingDC); gslb != nil {
+	if gslb := renderGslb(cs, mode, primaryDC); gslb != nil {
 		objs = append(objs, gslb)
 	}
-
-	mw, err := buildManifestWork(cs, site, objs, spec != nil)
+	if len(objs) == 0 {
+		mw := &apiworkv1.ManifestWork{ObjectMeta: metav1.ObjectMeta{Namespace: cluster, Name: trafficWorkName(cs)}}
+		return client.IgnoreNotFound(r.Delete(ctx, mw))
+	}
+	mw, err := buildTrafficManifestWork(cs, cluster, objs)
 	if err != nil {
 		return err
 	}
@@ -464,7 +559,7 @@ func (r *Reconciler) readSiteViews(ctx context.Context, cs *api.CattleSet, membe
 				v.AdmissionReason = "NoPods"
 			}
 		default:
-			fresh := !v.Feedback.heartbeat.IsZero() && now.Sub(v.Feedback.heartbeat) <= heartbeatStaleAfter
+			fresh := !v.Feedback.heartbeat.IsZero() && now.Sub(v.Feedback.heartbeat) <= r.heartbeatStaleAfter()
 			v.HeartbeatStale = !fresh
 			switch {
 			case !fresh:
@@ -488,6 +583,11 @@ func (r *Reconciler) gatherRolloutSites(cs *api.CattleSet, sites []SiteDesired, 
 			continue
 		}
 		v := views[site.ClusterName]
+		// The current revision is what the spoke's Deployment carries, once its
+		// controller has observed that spec. The ManifestWork's own copy is only
+		// what the hub asked for; trusting it let the next site move before the
+		// previous one had rolled. Unknown reads as not converged: a rollout that
+		// waits is safe, one that advances on a guess is not.
 		rs := rolloutSite{
 			ClusterName:    site.ClusterName,
 			Posture:        site.Posture,
@@ -496,11 +596,10 @@ func (r *Reconciler) gatherRolloutSites(cs *api.CattleSet, sites []SiteDesired, 
 			TargetRevision: siteRevision(cs, site.ClusterName),
 			Updated:        v.Feedback.updated,
 			Available:      v.Feedback.available,
+			Replicas:       v.Feedback.replicas,
 		}
-		if v.ManifestWork != nil {
-			if dep, ok := deploymentFromManifestWork(v.ManifestWork); ok {
-				rs.CurrentRevision = dep.Labels[api.RevisionLabel]
-			}
+		if fb := v.Feedback; fb.generation > 0 && fb.observedGeneration >= fb.generation {
+			rs.CurrentRevision = fb.spokeRevision
 		}
 		out = append(out, rs)
 	}
@@ -510,7 +609,15 @@ func (r *Reconciler) gatherRolloutSites(cs *api.CattleSet, sites []SiteDesired, 
 // siteFeedback is what a site's ManifestWork reports.
 type siteFeedback struct {
 	ready, updated, available int32
-	revision                  string
+	// replicas is every pod of the site's Deployment, old revisions included.
+	replicas int32
+	// revision is the revision the hub last wrote into the site's ManifestWork.
+	revision string
+	// spokeRevision, generation and observedGeneration are read from the spoke's
+	// Deployment: the revision it carries and whether its controller has seen
+	// its latest spec. Only these say what the site really runs.
+	spokeRevision                  string
+	generation, observedGeneration int64
 	// admission and heartbeat are the gate agent's scalar annotations, projected
 	// back by a JSONPath feedback rule on the Service.
 	admission string
@@ -545,9 +652,17 @@ func readFeedbackFromMW(mw *apiworkv1.ManifestWork) siteFeedback {
 					fb.updated = int32(*v.Value.Integer)
 				case feedbackAvailable:
 					fb.available = int32(*v.Value.Integer)
+				case feedbackReplicas:
+					fb.replicas = int32(*v.Value.Integer)
+				case feedbackGeneration:
+					fb.generation = *v.Value.Integer
+				case feedbackObservedGeneration:
+					fb.observedGeneration = *v.Value.Integer
 				}
 			case v.Value.String != nil:
 				switch v.Name {
+				case feedbackSpokeRevision:
+					fb.spokeRevision = *v.Value.String
 				case feedbackAdmission:
 					fb.admission = *v.Value.String
 				case feedbackHeartbeat:

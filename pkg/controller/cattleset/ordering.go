@@ -57,6 +57,17 @@ type DepGroup struct {
 	Members  int
 }
 
+// foundDepGroups are the dependency groups that exist on the hub, in order.
+func foundDepGroups(ord Ordering) []DepGroup {
+	var out []DepGroup
+	for _, dg := range ord.DepGroups {
+		if dg.Found {
+			out = append(out, dg)
+		}
+	}
+	return out
+}
+
 // Ordering is the herd's FailoverGroup and what it depends on, as read from the
 // hub. Unresolved is empty only when everything the gate needs is known.
 type Ordering struct {
@@ -105,9 +116,10 @@ func (r *Reconciler) resolveOrdering(ctx context.Context, groupName string) (Ord
 	ord.Group = g
 
 	// An application must not share a group with a database: it would be a plain
-	// member with no ordering behind it.
+	// member with no ordering behind it. Compare the kind too: PetSet, a data-tier
+	// workload, shares the CattleSet API group.
 	for _, m := range g.Status.Members {
-		if m.APIGroup != api.GroupName {
+		if m.APIGroup != api.GroupName || m.Kind != api.ResourceKindCattleSet {
 			ord.Unresolved = ReasonAppSharesDataGroup
 			ord.Message = "FailoverGroup " + groupName + " also holds " + m.Kind + " " + m.Namespace + "/" + m.Name + "; an application needs its own group that dependsOn the data group"
 			return ord, nil
