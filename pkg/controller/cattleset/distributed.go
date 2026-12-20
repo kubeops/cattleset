@@ -89,7 +89,10 @@ type siteView struct {
 	// never be read as ready (review R3, G7).
 	Feedback siteFeedback
 	Health   Health
-	Healthy  bool
+	// HealthExpired is when the DC's health Lease expired, zero unless it is
+	// HealthDead with a known deadline.
+	HealthExpired time.Time
+	Healthy       bool
 	// Admitted is the Service selecting endpoints: the agent said Admitted and its
 	// heartbeat is fresh, or the herd has no gate and the site has pods.
 	Admitted        bool
@@ -165,7 +168,7 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 
 	// Posture and gate. The derived mode tightens by itself and never loosens.
 	specChanged := cs.Status.ObservedGeneration != cs.Generation
-	d := deriveGate(cs, ord, cs.Status.DerivedMode, specChanged)
+	d := deriveGate(cs, ord, priorDerivedMode(cs), specChanged)
 
 	views := r.readSiteViews(ctx, cs, members, health, d.Gate != nil, groupName != "", now)
 
@@ -179,6 +182,13 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 			admitted[c] = v.Admitted
 		}
 		in.Active, hold = activeSet(members, appObs, depObs, admitted, prev, ord.Group)
+		// A planned switchover waits for capacity on its target before it asks for
+		// the Lease, so the target must be scaled up first. Without a data
+		// dependency nothing else would do it, and a cold standby never became
+		// ready. Capacity only: admission stays with the target's gate agent.
+		if t := switchoverTarget(cs, members); t != "" {
+			in.Active[t] = true
+		}
 		in.Previous = prev
 		in.Hold = hold
 		if appObs.HolderKnown() {
@@ -246,6 +256,7 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 	}
 	var depsErr error
 	missing := map[syncRef]bool{}
+	refused := map[string]bool{}
 	for _, site := range sites {
 		if site.Role != petsetapi.DCRoleMember {
 			continue
@@ -259,6 +270,9 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 		} else {
 			for _, m := range res.Missing {
 				missing[m] = true
+			}
+			for _, why := range res.Refused {
+				refused[why] = true
 			}
 		}
 		// A herd that rolls on a synced change must not start new pods before the
@@ -301,7 +315,7 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 		pp: pp, rules: rules, ord: ord, derived: d, appObs: appObs, health: health,
 		views: views, sites: sites, hold: hold, swPlan: swPlan,
 		rollout: rollSites, rolloutHold: holdReason, maxUnavailable: maxUnavailable,
-		missing: missing, depsErr: depsErr, now: now,
+		missing: missing, refused: refused, depsErr: depsErr, now: now,
 		stalled: stalled, stalledKnown: stalledKnown,
 		heartbeatStaleAfter: r.heartbeatStaleAfter(),
 	})
@@ -595,6 +609,9 @@ func (r *Reconciler) readSiteViews(ctx context.Context, cs *api.CattleSet, membe
 	out := make(map[string]siteView, len(members))
 	for _, c := range members {
 		v := siteView{Health: health[c].Health()}
+		if v.Health == HealthDead {
+			v.HealthExpired = health[c].Expires
+		}
 		mw := &apiworkv1.ManifestWork{}
 		if err := r.Get(ctx, client.ObjectKey{Namespace: c, Name: manifestWorkName(cs)}, mw); err == nil {
 			v.ManifestWork = mw
@@ -673,6 +690,7 @@ func (r *Reconciler) gatherRolloutSites(cs *api.CattleSet, sites []SiteDesired, 
 			Updated:        v.Feedback.updated,
 			Available:      v.Feedback.available,
 			Replicas:       v.Feedback.replicas,
+			Unreachable:    dcDownFor(v, r.now(), rolloutSkipDownAfter),
 		}
 		if fb := v.Feedback; fb.generation > 0 && fb.observedGeneration >= fb.generation {
 			rs.CurrentRevision = fb.spokeRevision
@@ -807,4 +825,31 @@ func valueOr(p *int32, fallback int32) int32 {
 // Lease (empty holder) is not counted as a flip.
 func postureFlipped(prior, holder string) bool {
 	return prior != "" && holder != "" && prior != holder
+}
+
+// switchoverTarget is the Member DC a planned switchover is moving to, or "" when
+// none is requested, it is being aborted, or the target is not a Member.
+func switchoverTarget(cs *api.CattleSet, members []string) string {
+	target := cs.Annotations[api.AnnSwitchoverTo]
+	if _, abort := cs.Annotations[api.AnnSwitchoverAbort]; abort || target == "" {
+		return ""
+	}
+	for _, m := range members {
+		if m == target {
+			return target
+		}
+	}
+	return ""
+}
+
+// rolloutSkipDownAfter is how long a DC's health Lease must have been expired
+// before a rollout steps past it. A short hub-to-spoke blip must not reorder a
+// rollout: the serving site would otherwise take a template the standby has not
+// proven.
+const rolloutSkipDownAfter = 5 * time.Minute
+
+// dcDownFor reports whether the site's DC has been down (its health Lease expired,
+// not merely unreadable) for longer than d.
+func dcDownFor(v siteView, now time.Time, d time.Duration) bool {
+	return v.Health == HealthDead && !v.HealthExpired.IsZero() && now.Sub(v.HealthExpired) > d
 }

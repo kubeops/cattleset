@@ -18,7 +18,7 @@ everything it calls synchronously are admitted in the same DC.
 |---|---|
 | Pod template, replicas, selector, strategy (maxSurge, maxUnavailable), minReadySeconds, revisionHistoryLimit, progressDeadlineSeconds, paused | Copied field for field into each site's Deployment (verified: every field reached both sites). |
 | Probes, init containers, env, envFrom, secrets and ConfigMaps as env or files, downward API, resources, security context, topology spread | Part of the pod template (verified in running pods on both sites). |
-| Rolling update across sites | Standby first, serving last; a bad image stops at the standby and is reported `ProgressDeadlineExceeded` (verified). |
+| Rolling update across sites | Standby first, serving last; a bad image stops at the standby and is reported `ProgressDeadlineExceeded` (verified). A DC that has been down for more than 5 minutes no longer holds the rollout back: the serving site takes the template, and the down DC takes it when it returns (still closed until its marker says otherwise). |
 | `paused`, restart through a pod-template change | Verified. `kubectl rollout` verbs do not apply to a CattleSet; see the next row. |
 | Rollout history and undo | The hub records each pod template as a ControllerRevision (trimmed to `revisionHistoryLimit`). `cattleset rollout history NAME` and `cattleset rollout undo NAME [--to-revision N]` (also `kubectl cattleset ...` when installed as `kubectl-cattleset`) replace the template like `kubectl rollout undo deployment`, change cause included. Verified: a template change and its undo both rolled site by site with 0 failed requests. With GitOps, revert in Git instead. |
 | Scale (`kubectl scale cattleset`, `spec.replicas`) | Verified, both ways. `status.replicas` is the total across sites. |
@@ -28,7 +28,7 @@ everything it calls synchronously are admitted in the same DC.
 | Service | `spec.traffic.service`: type (ClusterIP, NodePort, LoadBalancer), annotations, labels, session affinity, external traffic policy (verified for NodePort, with traffic through it). |
 | Routes | HTTPRoute and Gslb, opt-in per spoke (the OCM work agent needs a grant). |
 | Per-site differences | `sitePatches` (verified: a per-site env value). |
-| ConfigMap, Secret, ServiceAccount, Role, RoleBinding, NetworkPolicy on every site | `spec.syncResources` (verified: copies reach both sites in about a second and are removed when dropped from the list). A Role or RoleBinding is accepted only from a user who may create one in the namespace (verified: refused for a user who may edit the CattleSet but not create RoleBindings). |
+| ConfigMap, Secret, ServiceAccount, Role, RoleBinding, NetworkPolicy on every site | `spec.syncResources` (verified: copies reach both sites in about a second and are removed when dropped from the list). A Role or RoleBinding is accepted only from a user who may create one in the namespace (verified: refused for a user who may edit the CattleSet but not create RoleBindings). A RoleBinding that binds a Role is copied only when that Role is listed too, so every spoke binds the hub's Role and not a different one of the same name (`DependenciesSynced` False, reason `CopyRefused`, otherwise). |
 | Database-free, active-active herds | `topology.mode: ActiveActive` with no data-tier dependency (verified: both DCs serve, rolling update with 0 failed requests). |
 | Two tiers | A frontend calling a gated backend in the same DC (verified). |
 
@@ -77,6 +77,12 @@ leader lease; a gate agent alone now uses a 6 s lease). The database refused the
 
 ## Operating it
 
+Metrics: the hub (Service `cattleset`) and each spoke's gate agent (Service `cattleset-gate-agent`) serve
+`/metrics` over HTTPS on 8443 with a self-signed certificate. Every scrape is authenticated and authorized: bind the
+ClusterRole `cattleset-metrics-reader` to Prometheus's ServiceAccount on the hub and on each spoke, and load
+`deploy/alerts.yaml` into the Prometheus of each. Only the gate agent's leader exports gate metrics;
+`CattleSetGateAgentDown` watches the scrape itself, so it fires when no agent pod is left.
+
 Conditions on the CattleSet: `Available`, `Progressing` (`RolloutHeld`, `RollingOut`, `ProgressDeadlineExceeded`,
 `Converged`), `Admitted`, `SitesHealthy` (names each unhealthy site and why), `GateAgentStale`, `DataTierStalled`,
 `CapacityHeld`, `DependenciesSynced`. The same state is exported as metrics (`cattleset_*`).
@@ -85,7 +91,8 @@ Conditions on the CattleSet: `Available`, `Progressing` (`RolloutHeld`, `Rolling
 |---|---|
 | No DC serving for minutes | `DataTierStalled`, the data tier's FailoverGroup, the gate agents (`cattleset_gate_admitted{reason}`), `SitesHealthy`. |
 | `SitesHealthy` False: "health Lease expired" while the DC runs | The DC's clock. |
-| Gate agent silent | `cattleset_gate_last_evaluation_timestamp_seconds`; also fires on clock skew. |
+| Gate agent silent | `cattleset_gate_last_evaluation_timestamp_seconds`; also fires on clock skew. `CattleSetGateAgentDown` when no agent pod is up at all. |
+| `DependenciesSynced` False, `CopyRefused` | A synced RoleBinding binds a Role that is not in `syncResources`; list the Role too. |
 | Rollout stuck | `Progressing` reason, `cattleset_rollout_held{reason}`, the site's ManifestWork conditions (an apply conflict shows there). |
 | Database has no primary, pods Running | The pods' data directory (`ls /var/pv/data`); delete pods with a stale mount, one at a time (seen twice on the lab after a node network drop; each pod came back about 4 minutes after deletion and the DC promoted). |
 | Group `WaitingForMembers` after a failover, event `HandoffUnsupported` | Upgrade petset's FailoverGroup CRD (see "What you must provide"). |

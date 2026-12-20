@@ -20,12 +20,14 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"time"
 
 	api "kubeops.dev/cattleset/apis/apps/v1"
 	"kubeops.dev/cattleset/pkg/controller/gate"
 	petsetapi "kubeops.dev/petset/apis/apps/v1"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -179,7 +181,7 @@ func deriveGate(cs *api.CattleSet, ord Ordering, prior api.CattleMode, specChang
 	adm := cs.Spec.Admission
 	base := gate.GateSpec{
 		Version:                 gate.SpecVersion,
-		MarkerMaxAgeSeconds:     int32(adm.MarkerMaxAgeOrDefault().Seconds()),
+		MarkerMaxAgeSeconds:     markerMaxAgeSeconds(adm.MarkerMaxAgeOrDefault()),
 		PrimaryLossGraceSeconds: int32(adm.PrimaryLossGraceOrDefault().Seconds()),
 		DrainPodLabel:           adm.DrainPodLabel(),
 	}
@@ -266,6 +268,32 @@ func deriveGate(cs *api.CattleSet, ord Ordering, prior api.CattleMode, specChang
 		}
 	}
 	return out
+}
+
+// priorDerivedMode is the mode the tighten-only rule compares against: the last
+// mode derived from a resolved ordering. A mode recorded while the ordering was
+// unresolved (no FailoverGroup yet, a dependency not reported, no PlacementPolicy)
+// was only the closed placeholder, and must not keep an Auto herd ActivePassive
+// once the ordering resolves.
+func priorDerivedMode(cs *api.CattleSet) api.CattleMode {
+	if c := meta.FindStatusCondition(cs.Status.Conditions, api.ConditionOrderingConfigured); c != nil {
+		switch c.Reason {
+		case ReasonNoFailoverGroup, ReasonFailoverGroupMissing, ReasonDependencyUnresolved, ReasonAppSharesDataGroup, "PlacementPolicyMissing":
+			return ""
+		}
+	}
+	return cs.Status.DerivedMode
+}
+
+// markerMaxAgeSeconds turns the marker window into the whole seconds the gate
+// spec carries. A positive window under a second becomes 1 s, never 0: the gate
+// reads 0 as unset and would widen it to the 30 s default.
+func markerMaxAgeSeconds(d time.Duration) int32 {
+	secs := int32(d / time.Second)
+	if secs < 1 && d > 0 {
+		secs = 1
+	}
+	return secs
 }
 
 // activeSet decides which Member DCs carry the full replica count in
