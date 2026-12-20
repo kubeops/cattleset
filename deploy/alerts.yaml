@@ -1,0 +1,82 @@
+# Alert rules for CattleSet, as a prometheus-operator PrometheusRule. Scrape the hub controller
+# (--metrics-bind-address) and every spoke gate agent. Thresholds assume the defaults: the OCM work
+# agent reports status about every 60 s and the gate agent heartbeats every 20 s, so a healthy site's
+# heartbeat reads up to about 80 s old on the hub, and a failover leaves no site serving for 1 to 2 minutes.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: cattleset
+  namespace: cattleset-system
+spec:
+  groups:
+  - name: cattleset.availability
+    rules:
+    - alert: CattleSetNotServingAnywhere
+      expr: cattleset_serving_dcs == 0
+      for: 4m
+      labels: { severity: critical }
+      annotations:
+        summary: "{{ $labels.namespace }}/{{ $labels.name }} is admitting traffic in no DC"
+        description: >-
+          Longer than a failover takes. Check the data tier (cattleset_condition{condition="DataTierStalled"}),
+          the gate agents (CattleSetGateAgentSilent) and kubectl get cattleset -o yaml (status.sites[].admissionReason).
+    - alert: CattleSetDataTierStalled
+      expr: cattleset_condition{condition="DataTierStalled",status="true"} == 1
+      for: 2m
+      labels: { severity: critical }
+      annotations:
+        summary: "{{ $labels.namespace }}/{{ $labels.name }}: the data tier's promotion is stalled"
+        description: >-
+          dr-controlplane holds the promotion (DCDRPromotionStalled). The application admits nothing in the
+          survivor on purpose; it never overrides the loss budget.
+    - alert: CattleSetSiteUnhealthy
+      expr: cattleset_site_healthy == 0
+      for: 5m
+      labels: { severity: warning }
+      annotations:
+        summary: "{{ $labels.namespace }}/{{ $labels.name }}: site {{ $labels.cluster }} is unhealthy"
+        description: "The site's ManifestWork is not applied and available, or its cluster is not healthy. It reports nothing ready or admitted."
+  - name: cattleset.gate
+    rules:
+    - alert: CattleSetGateAgentSilent
+      expr: time() - cattleset_gate_last_evaluation_timestamp_seconds > 60
+      for: 2m
+      labels: { severity: critical }
+      annotations:
+        summary: "gate agent has not evaluated {{ $labels.namespace }}/{{ $labels.service }} for over a minute"
+        description: >-
+          With no agent running a Service keeps its last admission, so a site can keep admitting traffic the data
+          tier no longer allows. It also fires when the spoke's clock is behind or ahead of Prometheus's: compare
+          the node clocks (clocks across DCs must be synchronised).
+    - alert: CattleSetSiteHeartbeatOld
+      expr: cattleset_site_gate_heartbeat_age_seconds > 120
+      for: 2m
+      labels: { severity: warning }
+      annotations:
+        summary: "{{ $labels.namespace }}/{{ $labels.name }}: the hub's view of site {{ $labels.cluster }} is over two minutes old"
+        description: >-
+          A healthy site reads up to about 80 s old. Older means the gate agent stopped, the OCM work agent stopped
+          reporting, or the spoke's clock is behind the hub's. The hub reports GateAgentStale after 180 s.
+  - name: cattleset.rollout
+    rules:
+    - alert: CattleSetRolloutFailed
+      expr: cattleset_rollout_failed == 1
+      for: 1m
+      labels: { severity: warning }
+      annotations:
+        summary: "{{ $labels.namespace }}/{{ $labels.name }}: a site's rollout passed its progress deadline"
+        description: "Progressing is False with reason ProgressDeadlineExceeded. The rollout stops at that site, so the serving site still runs the old revision."
+    - alert: CattleSetRolloutHeld
+      expr: cattleset_rollout_held == 1
+      for: 30m
+      labels: { severity: info }
+      annotations:
+        summary: "{{ $labels.namespace }}/{{ $labels.name }}: template propagation held for 30 minutes ({{ $labels.reason }})"
+        description: "Paused, a switchover, a moving data tier or settling admission. A hold that outlives a failover needs a look."
+    - alert: CattleSetSitesBehindRevision
+      expr: cattleset_sites_behind_revision > 0
+      for: 1h
+      labels: { severity: warning }
+      annotations:
+        summary: "{{ $labels.namespace }}/{{ $labels.name }}: {{ $value }} site(s) not on the current revision for an hour"
+        description: "A rollout is stuck, held or failed. See cattleset_rollout_failed and cattleset_rollout_held."
