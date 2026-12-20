@@ -27,6 +27,7 @@ import (
 	"kubeops.dev/cattleset/pkg/controller/gate"
 
 	apps "k8s.io/api/apps/v1"
+	core "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	apiworkv1 "open-cluster-management.io/api/work/v1"
@@ -152,5 +153,45 @@ func TestRenderPDBFollowsTheBudget(t *testing.T) {
 	cs.Spec.DisruptionBudget = nil
 	if p := renderPDB(cs, SiteDesired{ClusterName: "spoke-2"}); p != nil {
 		t.Fatalf("a site with no replicas got a PodDisruptionBudget")
+	}
+}
+
+func TestRenderServiceTemplate(t *testing.T) {
+	cs := trafficHerd()
+	lbc := "internal-lb"
+	cs.Spec.Traffic.Service = &api.CattleService{
+		Type:                  core.ServiceTypeLoadBalancer,
+		Annotations:           map[string]string{"service.beta.kubernetes.io/aws-load-balancer-type": "nlb"},
+		Labels:                map[string]string{"team": "orders", api.CattleSetNameLabel: "spoofed"},
+		SessionAffinity:       core.ServiceAffinityClientIP,
+		ExternalTrafficPolicy: core.ServiceExternalTrafficPolicyLocal,
+		LoadBalancerClass:     &lbc,
+	}
+	closed := gate.GateSpec{Mode: gate.GateModeTiers}
+	svc, err := renderService(cs, &closed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.Spec.Type != core.ServiceTypeLoadBalancer || svc.Spec.SessionAffinity != core.ServiceAffinityClientIP ||
+		svc.Spec.ExternalTrafficPolicy != core.ServiceExternalTrafficPolicyLocal || *svc.Spec.LoadBalancerClass != lbc {
+		t.Fatalf("service spec not applied: %+v", svc.Spec)
+	}
+	if svc.Annotations["service.beta.kubernetes.io/aws-load-balancer-type"] != "nlb" {
+		t.Errorf("user annotation lost: %v", svc.Annotations)
+	}
+	if _, ok := svc.Annotations[api.GateAnnotation]; !ok {
+		t.Errorf("the gate annotation was dropped by the template: %v", svc.Annotations)
+	}
+	if svc.Labels["team"] != "orders" || svc.Labels[api.CattleSetNameLabel] != cs.Name {
+		t.Errorf("labels = %v: user label missing or the controller's label overridden", svc.Labels)
+	}
+	if _, ok := svc.Spec.Selector[api.AdmittedSelectorKey]; !ok {
+		t.Errorf("the closed selector term was dropped: %v", svc.Spec.Selector)
+	}
+
+	cs.Spec.Traffic.Service = nil
+	plain, _ := renderService(cs, nil)
+	if plain.Spec.Type != "" || plain.Spec.SessionAffinity != "" {
+		t.Errorf("an unset template must render a plain Service: %+v", plain.Spec)
 	}
 }
