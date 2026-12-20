@@ -403,6 +403,26 @@ func TestValidateRules(t *testing.T) {
 			return cs
 		}, good, "KubeSlice"},
 
+		// Owner-reported member.
+		{"memberReport Owner with a controller owner is accepted", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.MemberReport = api.CattleMemberReportOwner
+			cs.OwnerReferences = []metav1.OwnerReference{{APIVersion: "kubevault.com/v1alpha2", Kind: "VaultServer", Name: "vault", Controller: ptr.To(true)}}
+			return cs
+		}, good, ""},
+		{"memberReport Owner without a controller owner is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.MemberReport = api.CattleMemberReportOwner
+			cs.OwnerReferences = []metav1.OwnerReference{{APIVersion: "kubevault.com/v1alpha2", Kind: "VaultServer", Name: "vault"}}
+			return cs
+		}, good, "controller owner reference"},
+		{"memberReport on a non-distributed herd is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Distributed, cs.Spec.Topology, cs.Spec.PodPlacementPolicy = false, nil, nil
+			cs.Spec.MemberReport = api.CattleMemberReportSelf
+			return cs
+		}, good, "only allowed when distributed"},
+
 		// Per-site autoscaling.
 		{"autoscaling on a distributed herd is accepted", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)

@@ -861,3 +861,46 @@ func TestReconcileReportsWithoutHandoffOnAnOldFailoverGroupCRD(t *testing.T) {
 		t.Fatalf("an impossible switchover must not hold the rollout: %+v", c)
 	}
 }
+
+// memberReport Owner: the herd's owner reports, as a KubeDB operator does for a
+// PetSet. The herd withdraws the entry it reported before, writes none, and its
+// ordering accepts the owner's entry instead of closing the gate.
+func TestReconcileLeavesTheMemberToItsOwner(t *testing.T) {
+	h := steady(t)
+	admittedUp(h, h.now)
+	h.reconcile()
+	if m := h.member(); m == nil || !m.Ready {
+		t.Fatalf("setup: member = %+v", m)
+	}
+
+	cs := h.cs()
+	cs.Spec.MemberReport = api.CattleMemberReportOwner
+	cs.OwnerReferences = []metav1.OwnerReference{{APIVersion: "kubevault.com/v1alpha2", Kind: "VaultServer", Name: "vault", UID: "u", Controller: ptr.To(true)}}
+	cs.Generation++
+	if err := h.c.Update(context.Background(), cs); err != nil {
+		t.Fatal(err)
+	}
+	g := h.group("orders-app")
+	g.Status.Members = append(g.Status.Members, petsetapi.FailoverGroupMember{APIGroup: "kubevault.com", Kind: "VaultServer", Namespace: "orders", Name: "vault", DC: "spoke-1", Ready: true})
+	if err := h.c.Status().Update(context.Background(), g); err != nil {
+		t.Fatal(err)
+	}
+
+	h.now = h.now.Add(2 * time.Minute)
+	h.reconcile()
+	if m := h.member(); m != nil {
+		t.Fatalf("the herd must withdraw its own entry: %+v", m)
+	}
+	if ms := h.group("orders-app").Status.Members; len(ms) != 1 || ms[0].Kind != "VaultServer" {
+		t.Fatalf("the owner's entry must stay: %+v", ms)
+	}
+	if c := h.cond(api.ConditionOrderingConfigured); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("the owner's entry must not leave the ordering unresolved: %+v", c)
+	}
+
+	h.now = h.now.Add(2 * time.Minute)
+	h.reconcile()
+	if m := h.member(); m != nil {
+		t.Fatalf("the herd must not report again: %+v", m)
+	}
+}

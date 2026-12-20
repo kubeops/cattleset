@@ -205,6 +205,16 @@ type CattleSetSpec struct {
 	// +optional
 	SyncResources []CattleSyncRef `json:"syncResources,omitempty"`
 
+	// MemberReport says who writes this herd's entry in its FailoverGroup's
+	// status. Self (the default): this controller, for an application. Owner: the
+	// herd's controller owner, as a KubeDB operator does for its PetSet, for a
+	// workload with a leader whose readiness pods alone don't show (one active
+	// node). The controller then writes no entry, accepts the owner's entry in the
+	// herd's group, and rejects a planned switchover on the herd.
+	// +optional
+	// +kubebuilder:validation:Enum=Self;Owner
+	MemberReport CattleMemberReport `json:"memberReport,omitempty"`
+
 	// Gates is REMOVED. Which data tiers a herd depends on is declared by the
 	// FailoverGroup its placement policy references (dependsOn). Any CattleSet
 	// that sets this field is rejected by the webhook with that pointer; the
@@ -225,6 +235,16 @@ const (
 	// CattleModeActivePassive serves only from the DC where the data tiers are
 	// active (the herd's own FailoverGroup holder).
 	CattleModeActivePassive CattleMode = "ActivePassive"
+)
+
+// CattleMemberReport is who reports a herd in its FailoverGroup.
+type CattleMemberReport string
+
+const (
+	// CattleMemberReportSelf: the controller reports the CattleSet. The default.
+	CattleMemberReportSelf CattleMemberReport = "Self"
+	// CattleMemberReportOwner: the herd's controller owner reports itself.
+	CattleMemberReportOwner CattleMemberReport = "Owner"
 )
 
 type CattleTopology struct {
