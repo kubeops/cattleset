@@ -66,6 +66,10 @@ type Reconciler struct {
 	// the controller does not hold a cluster-wide Secret and ConfigMap cache.
 	Reader client.Reader
 
+	// convergePending holds, per herd, the time of a flip not yet observed as
+	// converged (key: client.ObjectKey, value: time.Time).
+	convergePending sync.Map
+
 	// LocalClusterName is the OCM managed cluster name of the cluster this
 	// controller runs in. When set and not a Member of a herd's placement policy
 	// (the stretched hub is the Arbiter DC), the herd's hub-local workload is
@@ -364,6 +368,8 @@ func (r *Reconciler) finalizeDistributed(ctx context.Context, cs *api.CattleSet)
 		return ctrl.Result{}, err
 	}
 	controllerutil.RemoveFinalizer(cs, api.CleanupFinalizer)
+	forgetHerdMetrics(cs.Namespace, cs.Name)
+	r.convergePending.Delete(client.ObjectKeyFromObject(cs))
 	return ctrl.Result{}, client.IgnoreNotFound(r.Update(ctx, cs))
 }
 
