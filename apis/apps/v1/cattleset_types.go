@@ -199,7 +199,9 @@ type CattleSetSpec struct {
 	// the pods need on every Member cluster. The controller copies them into a
 	// per-site ManifestWork (<herd>-deps), which also creates the namespace.
 	// Allowed kinds: ConfigMap, Secret, ServiceAccount (image pull secrets are
-	// Secrets). Updates are copied; pods are not restarted.
+	// Secrets), Role, RoleBinding and NetworkPolicy. A Role or RoleBinding is
+	// accepted only from a user who may create one in this namespace. Updates are
+	// copied; pods are not restarted (see rolloutOnSyncChange).
 	// +optional
 	SyncResources []CattleSyncRef `json:"syncResources,omitempty"`
 
@@ -441,10 +443,13 @@ type CattleService struct {
 // omitempty on apiGroup, so an entry written without it was stored as null,
 // which the CRD schema rejects, and every entry had to say apiGroup: "".
 type CattleSyncRef struct {
-	// APIGroup must be empty (the core group): only core kinds are synced.
+	// APIGroup is the kind's API group: empty for ConfigMap, Secret and
+	// ServiceAccount, rbac.authorization.k8s.io for Role and RoleBinding,
+	// networking.k8s.io for NetworkPolicy.
 	// +optional
 	APIGroup *string `json:"apiGroup,omitempty"`
-	// Kind is ConfigMap, Secret or ServiceAccount.
+	// Kind is ConfigMap, Secret, ServiceAccount, Role, RoleBinding or
+	// NetworkPolicy.
 	Kind string `json:"kind"`
 	// Name is the object's name.
 	Name string `json:"name"`

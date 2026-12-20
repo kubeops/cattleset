@@ -26,10 +26,13 @@ import (
 	api "kubeops.dev/cattleset/apis/apps/v1"
 
 	core "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	apiworkv1 "open-cluster-management.io/api/work/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -42,36 +45,53 @@ func depsWorkName(cs *api.CattleSet) string { return manifestWorkName(cs) + "-de
 
 // syncKind is one allowed syncResources kind.
 type syncKind struct {
-	kind     string
-	resource string
-	newObj   func() client.Object
+	newObj func() client.Object
 }
 
-var syncKinds = map[string]syncKind{
-	"ConfigMap":      {"ConfigMap", "configmaps", func() client.Object { return &core.ConfigMap{} }},
-	"Secret":         {"Secret", "secrets", func() client.Object { return &core.Secret{} }},
-	"ServiceAccount": {"ServiceAccount", "serviceaccounts", func() client.Object { return &core.ServiceAccount{} }},
+// syncKinds are the kinds syncResources may copy, by API group and kind. Every
+// one is a namespaced object the OCM work agent can apply with its stock
+// permissions (the admin ClusterRole), so none needs a grant on the spokes. A
+// PersistentVolumeClaim is not here: a bound claim cannot be copied to another
+// DC.
+var syncKinds = map[schema.GroupKind]syncKind{
+	{Kind: "ConfigMap"}:                                    {func() client.Object { return &core.ConfigMap{} }},
+	{Kind: "Secret"}:                                       {func() client.Object { return &core.Secret{} }},
+	{Kind: "ServiceAccount"}:                               {func() client.Object { return &core.ServiceAccount{} }},
+	{Group: rbacv1.GroupName, Kind: "Role"}:                {func() client.Object { return &rbacv1.Role{} }},
+	{Group: rbacv1.GroupName, Kind: "RoleBinding"}:         {func() client.Object { return &rbacv1.RoleBinding{} }},
+	{Group: networkingv1.GroupName, Kind: "NetworkPolicy"}: {func() client.Object { return &networkingv1.NetworkPolicy{} }},
 }
 
 // syncRef is a validated syncResources entry.
 type syncRef struct {
-	Kind string
-	Name string
+	Group string
+	Kind  string
+	Name  string
 }
 
-func (s syncRef) String() string { return s.Kind + "/" + s.Name }
+func (s syncRef) groupKind() schema.GroupKind { return schema.GroupKind{Group: s.Group, Kind: s.Kind} }
+
+func (s syncRef) String() string {
+	if s.Group == "" {
+		return s.Kind + "/" + s.Name
+	}
+	return s.Kind + "." + s.Group + "/" + s.Name
+}
 
 // syncRefs returns the valid, de-duplicated entries of spec.syncResources in a
-// stable order. Anything outside ConfigMap, Secret and ServiceAccount is dropped
-// (the webhook rejects it; the controller never copies another kind).
+// stable order. A kind outside syncKinds is dropped (the webhook rejects it; the
+// controller never copies another kind).
 func syncRefs(cs *api.CattleSet) []syncRef {
 	seen := map[syncRef]bool{}
 	var out []syncRef
 	for _, r := range cs.Spec.SyncResources {
-		if _, ok := syncKinds[r.Kind]; !ok || r.Name == "" || (r.APIGroup != nil && *r.APIGroup != "") {
+		ref := syncRef{Kind: r.Kind, Name: r.Name}
+		if r.APIGroup != nil {
+			ref.Group = *r.APIGroup
+		}
+		if _, ok := syncKinds[ref.groupKind()]; !ok || r.Name == "" {
 			continue
 		}
-		ref := syncRef{Kind: r.Kind, Name: r.Name}
 		if !seen[ref] {
 			seen[ref] = true
 			out = append(out, ref)
@@ -109,6 +129,12 @@ func copyForSpoke(cs *api.CattleSet, src client.Object) (client.Object, error) {
 		return &core.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"}, ObjectMeta: meta, Type: o.Type, Data: o.Data, Immutable: o.Immutable}, nil
 	case *core.ServiceAccount:
 		return &core.ServiceAccount{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"}, ObjectMeta: meta}, nil
+	case *rbacv1.Role:
+		return &rbacv1.Role{TypeMeta: metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "Role"}, ObjectMeta: meta, Rules: o.Rules}, nil
+	case *rbacv1.RoleBinding:
+		return &rbacv1.RoleBinding{TypeMeta: metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "RoleBinding"}, ObjectMeta: meta, Subjects: o.Subjects, RoleRef: o.RoleRef}, nil
+	case *networkingv1.NetworkPolicy:
+		return &networkingv1.NetworkPolicy{TypeMeta: metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"}, ObjectMeta: meta, Spec: o.Spec}, nil
 	}
 	return nil, fmt.Errorf("syncResources: unsupported kind %T", src)
 }
@@ -139,7 +165,7 @@ func (r *Reconciler) buildDeps(ctx context.Context, cs *api.CattleSet, existing 
 	})
 	carried := carriedManifests(existing)
 	for _, ref := range syncRefs(cs) {
-		k := syncKinds[ref.Kind]
+		k := syncKinds[ref.groupKind()]
 		src := k.newObj()
 		err := r.reader().Get(ctx, client.ObjectKey{Namespace: cs.Namespace, Name: ref.Name}, src)
 		switch {
@@ -186,10 +212,11 @@ func carriedManifests(mw *apiworkv1.ManifestWork) map[syncRef]client.Object {
 				continue
 			}
 		}
-		if _, ok := syncKinds[u.GetKind()]; !ok {
+		gk := u.GroupVersionKind().GroupKind()
+		if _, ok := syncKinds[gk]; !ok {
 			continue
 		}
-		out[syncRef{Kind: u.GetKind(), Name: u.GetName()}] = u
+		out[syncRef{Group: gk.Group, Kind: gk.Kind, Name: u.GetName()}] = u
 	}
 	return out
 }
@@ -247,12 +274,12 @@ func (r *Reconciler) syncHash(ctx context.Context, cs *api.CattleSet) (string, e
 	put := func(format string, args ...any) { _, _ = fmt.Fprintf(h, format, args...) }
 	put("%s\n", cs.UID)
 	for _, ref := range syncRefs(cs) {
-		if ref.Kind != "ConfigMap" && ref.Kind != "Secret" {
+		if ref.Group != "" || ref.Kind != "ConfigMap" && ref.Kind != "Secret" {
 			continue
 		}
 		put("%s\n", ref.String())
 		var data map[string][]byte
-		src := syncKinds[ref.Kind].newObj()
+		src := syncKinds[ref.groupKind()].newObj()
 		err := r.reader().Get(ctx, client.ObjectKey{Namespace: cs.Namespace, Name: ref.Name}, src)
 		switch {
 		case apierrors.IsNotFound(err):
