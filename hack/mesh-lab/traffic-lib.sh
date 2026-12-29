@@ -36,7 +36,7 @@ loops() {
     local name=$1 dur=$2 gap=${3:-0.1}
     LOOP_PIDS=()
     for dc in ${SRCS:-dc-a dc-b}; do
-        k "$dc" -n "${CLIENT_NS:-client}" exec -i "deploy/${CLIENT_DEPLOY:-client}" -c c -- env LOOP_RR="${LOOP_RR:-}" bash -s "$APP_URL" "$dur" "$gap" <"$HERE/loop.sh" >"$OUT/$name-mesh-$dc.txt" 2>/dev/null &
+        k "$dc" -n "${CLIENT_NS:-client}" exec -i "deploy/${CLIENT_DEPLOY:-client}" -c c -- env LOOP_RR="${LOOP_RR:-}" LOOP_IPV4="${LOOP_IPV4:-}" LOOP_FIRST="${LOOP_FIRST:-}" bash -s "$APP_URL" "$dur" "$gap" <"$HERE/loop.sh" >"$OUT/$name-mesh-$dc.txt" 2>/dev/null &
         LOOP_PIDS+=($!)
     done
     [[ -n ${MESH_ONLY:-} ]] && return 0
@@ -50,7 +50,9 @@ loops() {
 }
 loops_wait() { wait "${LOOP_PIDS[@]}" 2>/dev/null || true; }
 loops_report() { # NAME
-    for f in "$OUT/$1"-mesh-*.txt "$OUT/$1"-ing-*.txt; do [[ -f $f ]] && "$HERE/analyze.sh" "$f" "$(basename "$f" .txt)"; done
+    for f in "$OUT/$1"-mesh-*.txt "$OUT/$1"-ing-*.txt; do
+        if [[ -f $f ]]; then "$HERE/analyze.sh" "$f" "$(basename "$f" .txt)"; fi
+    done
 }
 
 # watch_endpoints DC FILE: append "MS COUNT" whenever the number of endpoints of

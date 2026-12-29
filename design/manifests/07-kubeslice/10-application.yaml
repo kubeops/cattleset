@@ -1,0 +1,107 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: orders
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orders-api-config
+  namespace: orders
+data:
+  LOG_LEVEL: info
+  DB_HOST: orders-db.db.svc.cluster.local
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: orders-api-db-credentials
+  namespace: orders
+type: Opaque
+stringData:
+  # Placeholder. A synced Secret is copied into a ManifestWork on the hub, so whoever
+  # can read ManifestWorks there can read it; real values come from a secret manager.
+  password: change-me
+---
+apiVersion: apps.k8s.appscode.com/v1
+kind: FailoverGroup
+metadata:
+  name: orders-app
+spec:
+  dependsOn: [orders-db]
+---
+apiVersion: apps.k8s.appscode.com/v1
+kind: PlacementPolicy
+metadata:
+  name: orders-app-geo
+spec:
+  clusterSpreadConstraint:
+    distributionRules:
+      - { clusterName: dc-a, replicaIndices: [], role: Member }
+      - { clusterName: dc-b, replicaIndices: [], role: Member }
+      - { clusterName: arbiter, replicaIndices: [], role: Arbiter }
+    failoverPolicy:
+      mode: TwoDC
+      failoverGroupRef: { name: orders-app }
+---
+apiVersion: apps.k8s.appscode.com/v1
+kind: CattleSet
+metadata:
+  name: orders-api
+  namespace: orders
+spec:
+  distributed: true
+  replicas: 2
+  selector:
+    matchLabels: { app: orders-api }
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  template:
+    metadata:
+      labels:
+        app: orders-api
+    spec:
+      containers:
+        - name: api
+          image: harbor.local/orders/api:2.4.1
+          ports:
+            - { name: http, containerPort: 8080 }
+          envFrom:
+            - configMapRef: { name: orders-api-config }
+          env:
+            # Lets the application say which site answered. One spec serves both
+            # Members, so the site cannot be an env value.
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: orders-api-db-credentials, key: password } }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          # Readiness must not depend on the database: a standby site's database Service
+          # has no endpoints, and admission, not readiness, keeps traffic out of it.
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+          volumeMounts:
+            - { name: podinfo, mountPath: /etc/podinfo }
+      volumes:
+        - name: podinfo
+          downwardAPI:
+            items:
+              - { path: serving, fieldRef: { fieldPath: "metadata.labels['apps.k8s.appscode.com/serving']" } }
+  podPlacementPolicy: { name: orders-app-geo }
+  topology:
+    mode: ActivePassive
+    standbyReplicas: 2          # a full copy of the herd already runs in the standby DC
+  admission:
+    minReadyReplicas: 1
+  syncResources:
+    - { kind: ConfigMap, name: orders-api-config }
+    - { kind: Secret, name: orders-api-db-credentials }
+  traffic:
+    serviceName: orders-api
+    ports:
+      - { name: http, port: 80, targetPort: http }

@@ -123,7 +123,8 @@ func loadDesign(t *testing.T) map[string]*designUnit {
 			case "v1 Secret":
 				o := &core.Secret{}
 				obj, u.others = o, append(u.others, o)
-			case "networking.istio.io/v1 DestinationRule", "networking.istio.io/v1 Gateway", "networking.istio.io/v1 VirtualService":
+			case "networking.istio.io/v1 DestinationRule", "networking.istio.io/v1 Gateway", "networking.istio.io/v1 VirtualService",
+				"networking.kubeslice.io/v1beta1 ServiceExport":
 				// Not CattleSet's and not rendered by it: they are the platform team's, so the
 				// harness only requires them to be well formed and to name what they route.
 				m := &unstructured.Unstructured{}
@@ -196,6 +197,7 @@ var (
 	designTiers = map[string]map[string]tierFixture{
 		"01-hot-standby":              {"orders-db": postgres("orders-db")},
 		"06-istio":                    {"orders-db": postgres("orders-db")},
+		"07-kubeslice":                {"orders-db": postgres("orders-db")},
 		"08-k8gb-gslb":                {"orders-db": postgres("orders-db")},
 		"02-warm-standby":             {"orders-db": postgres("orders-db")},
 		"03-pilot-light/plain":        {"orders-db": postgres("orders-db")},
@@ -408,6 +410,35 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// The KubeSlice architecture depends on one platform-side object, the ServiceExport, and on
+// what it selects: it selects pods, not the Service, so without the label the gate agent
+// puts on pods a closed site's pods are in the slice's DNS answer (design/07-kubeslice.md,
+// measured). The harness cannot run KubeSlice, so it checks that the manifest the document
+// embeds still selects on that label, and that no Namespace or label for the slice is rendered.
+func TestDesignKubeSliceServiceExport(t *testing.T) {
+	u := loadDesign(t)["07-kubeslice"]
+	if u == nil || len(u.mesh) != 1 {
+		t.Fatalf("07-kubeslice: want one ServiceExport, got %v", u)
+	}
+	m := u.mesh[0]
+	sel, _, _ := unstructured.NestedStringMap(m.Object, "spec", "selector", "matchLabels")
+	if sel["app"] != "orders-api" || sel["apps.k8s.appscode.com/serving"] != "true" {
+		t.Errorf("the ServiceExport selects %v, want the application label and apps.k8s.appscode.com/serving=true", sel)
+	}
+	if m.GetNamespace() != "orders" || u.herds[0].Namespace != "orders" {
+		t.Errorf("the ServiceExport is in %q and the herd in %q, both must be orders", m.GetNamespace(), u.herds[0].Namespace)
+	}
+	for _, o := range u.others {
+		if ns, ok := o.(*core.Namespace); ok {
+			for k := range ns.Labels {
+				if strings.HasPrefix(k, "kubeslice.io/") {
+					t.Errorf("the manifest sets %s on the namespace: the slice's controller owns it", k)
+				}
+			}
+		}
+	}
 }
 
 // The k8gb architecture depends on a Gateway the herd's HTTPRoute attaches to, which is the

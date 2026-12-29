@@ -72,6 +72,11 @@ var apCases = []apCase{
 		steadyFloors: map[string]int32{"dc-a": -1, "dc-b": -1}, settledFloors: map[string]int32{"dc-a": -1, "dc-b": -1},
 	},
 	{
+		unit: "07-kubeslice", noGslb: true,
+		steady: map[string]int32{"dc-a": 2, "dc-b": 2}, promoted: map[string]int32{"dc-a": 2, "dc-b": 2}, settled: map[string]int32{"dc-a": 2, "dc-b": 2},
+		steadyFloors: map[string]int32{"dc-a": -1, "dc-b": -1}, settledFloors: map[string]int32{"dc-a": -1, "dc-b": -1},
+	},
+	{
 		unit:   "08-k8gb-gslb",
 		steady: map[string]int32{"dc-a": 2, "dc-b": 2}, promoted: map[string]int32{"dc-a": 2, "dc-b": 2}, settled: map[string]int32{"dc-a": 2, "dc-b": 2},
 		steadyFloors: map[string]int32{"dc-a": -1, "dc-b": -1}, settledFloors: map[string]int32{"dc-a": -1, "dc-b": -1},

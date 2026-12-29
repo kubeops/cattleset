@@ -25,17 +25,29 @@ url=$1
 dur=$2
 gap=${3:-0.1}
 end=$((SECONDS + dur))
-# LOOP_RR=HOSTNAME: a client that resolves HOSTNAME on every request and picks one of the
-# addresses at random (what a client with round-robin DNS does), instead of the first.
+# LOOP_RR=HOSTNAME: a client that resolves HOSTNAME (once a second) and picks one of the
+# addresses at random, as a client with round-robin DNS does. With LOOP_FIRST=1 it always
+# takes the first address, as curl does (the loop resolves by itself because curl's own
+# lookups against the slice DNS stub were unreliable in the lab).
 while ((SECONDS < end)); do
     target=$url
     if [[ -n ${LOOP_RR:-} ]]; then
-        mapfile -t ips < <(getent ahostsv4 "$LOOP_RR" | awk '{print $1}' | sort -u)
-        [[ ${#ips[@]} -gt 0 ]] && target=${url/$LOOP_RR/${ips[RANDOM % ${#ips[@]}]}}
+        # resolved once a second: the slice DNS stub in a pod struggles with a query per request
+        if [[ ${EPOCHSECONDS:-0} != "${resolved:-}" ]]; then
+            # a lookup that hangs or fails keeps the last answer: a dead Member must not stall the loop
+            mapfile -t fresh < <(timeout 2 getent ahostsv4 "$LOOP_RR" | awk '!seen[$1]++ {print $1}')
+            [[ ${#fresh[@]} -gt 0 ]] && ips=("${fresh[@]}")
+            resolved=$EPOCHSECONDS
+        fi
+        if [[ ${#ips[@]} -gt 0 ]]; then
+            idx=0
+            [[ -n ${LOOP_FIRST:-} ]] || idx=$((RANDOM % ${#ips[@]}))
+            target=${url/$LOOP_RR/${ips[$idx]}}
+        fi
     fi
     t0=${EPOCHREALTIME/./}
     t0=${t0:0:${#t0}-3}
-    body=$(curl -s -m 2 ${LOOP_HOST:+-H "Host: $LOOP_HOST"} -w ' %{http_code}' "$target" 2>/dev/null)
+    body=$(curl -s -m 2 ${LOOP_IPV4:+-4} ${LOOP_HOST:+-H "Host: $LOOP_HOST"} -w ' %{http_code}' "$target" 2>/dev/null)
     t1=${EPOCHREALTIME/./}
     t1=${t1:0:${#t1}-3}
     code=${body##* }

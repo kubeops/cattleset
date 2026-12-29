@@ -41,7 +41,9 @@ This is the one current design document. The reasoning behind it, the review tha
 - **Follows**, on the hub: the CattleSet controller, for capacity, reporting and the planned handoff request.
 - **Follows**, on each spoke: the gate agent, for admission only, from local objects only.
 
-A stateless CattleSet does not use KubeSlice. The application reaches its database through the database's own Service in the same cluster, so there is no cross-DC data path from the application, and a standby DC's application has no database to talk to. That is exactly what the gate encodes. The application therefore runs in its own namespace, not the database's: the database namespace is on the slice, and the slice would inject its sidecar into anything deployed there.
+A stateless CattleSet's database path never uses KubeSlice. The application reaches its database through the database's own Service in the same cluster, so there is no cross-DC data path from the application, and a standby DC's application has no database to talk to. That is exactly what the gate encodes. The application therefore runs in its own namespace, not the database's: a pod in a slice namespace gets a slice address that any pod on the slice can connect to, so a database namespace on the slice lets a standby application write to the primary of the other DC (measured, `design/07-kubeslice.md`).
+
+The application's own namespace may be on a slice, for application-to-application traffic across DCs. The gate does not reach that traffic by itself: a KubeSlice `ServiceExport` selects pods by label, not the Service, so an export that selects only the application label puts a closed site's pods into the slice's DNS answer. The export must also select `apps.k8s.appscode.com/serving: "true"`, the label the gate agent keeps on pods. CattleSet does not render the export (`traffic.export` stays removed): it is the platform team's object, like a mesh's, and the label already exists.
 
 ## 3. Modeling an application
 
