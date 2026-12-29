@@ -362,8 +362,12 @@ type CattleTraffic struct {
 
 // The values of CattleNetwork.Type.
 const (
-	NetworkTypeNone  = "None"
-	NetworkTypeIstio = "Istio"
+	NetworkTypeNone    = "None"
+	NetworkTypeIstio   = "Istio"
+	NetworkTypeAnycast = "Anycast"
+
+	AnycastProviderMetalLB = "MetalLB"
+	AnycastProviderCilium  = "Cilium"
 )
 
 // CattleNetwork selects what steers traffic between clusters, on top of endpoint
@@ -371,9 +375,9 @@ const (
 // The settings of one type live in the field of that name and are rejected under
 // any other, so an Istio setting never reaches a herd that uses something else.
 type CattleNetwork struct {
-	// Type: None (default, endpoint admission only) or Istio. KubeSlice is
+	// Type: None (default, endpoint admission only), Istio, or Anycast. KubeSlice is
 	// intentionally not a value.
-	// +kubebuilder:validation:Enum=None;Istio
+	// +kubebuilder:validation:Enum=None;Istio;Anycast
 	// +optional
 	Type string `json:"type,omitempty"`
 
@@ -381,6 +385,32 @@ type CattleNetwork struct {
 	// Only with type Istio.
 	// +optional
 	Istio *CattleIstio `json:"istio,omitempty"`
+
+	// Anycast configures the shared address every Member advertises over BGP.
+	// Only with type Anycast.
+	// +optional
+	Anycast *CattleAnycast `json:"anycast,omitempty"`
+}
+
+// CattleAnycast makes the per site Service a LoadBalancer that holds the same virtual IP
+// in every Member. The platform's BGP speaker (MetalLB or Cilium) advertises that address
+// from a node only while the Service has an endpoint there, and the gate gives a closed
+// site's Service none, so only an admitted site attracts traffic. The BGPPeer or
+// CiliumBGPPeerConfig objects, the address pool and the router are the platform's:
+// see design/09-anycast-bgp.md.
+type CattleAnycast struct {
+	// Provider is the BGP speaker that advertises the address: MetalLB or Cilium.
+	// +kubebuilder:validation:Enum=MetalLB;Cilium
+	Provider string `json:"provider"`
+
+	// VIP is the shared address, the same in every Member. It must belong to an address
+	// pool of the provider in every Member (an IPAddressPool, or a CiliumLoadBalancerIPPool).
+	VIP string `json:"vip"`
+
+	// Pool names the MetalLB IPAddressPool to take the address from, when the address
+	// belongs to more than one. MetalLB only.
+	// +optional
+	Pool string `json:"pool,omitempty"`
 }
 
 // CattleIstio is what CattleSet renders for a herd on an Istio multicluster mesh:

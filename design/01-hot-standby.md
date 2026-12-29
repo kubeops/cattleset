@@ -22,6 +22,8 @@ flowchart LR
   hub -.-> B
 ```
 
+How clients are steered to the open site (DNS, BGP, a mesh, a load balancer) is compared in [networking.md](networking.md).
+
 ## When to use it
 
 - Recovery time matters more than cost, and you can pay for double the capacity.

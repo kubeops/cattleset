@@ -30,6 +30,12 @@ mkdir -p "$LAB/state" "$LAB/bin"
 DB_NS_LABELS=${DB_NS_LABELS:-}
 SKIP_BUILD=${SKIP_BUILD:-}
 CNI_CALICO=${CNI_CALICO:-} # set to 1 for the KubeSlice run
+# CNI_CILIUM=1 creates the clusters without kindnet and kube-proxy and installs Cilium
+# (kube-proxy replacement, BGP control plane) as the CNI; NO_METALLB=1 leaves MetalLB out,
+# since Cilium's LB IPAM then gives LoadBalancer addresses.
+CNI_CILIUM=${CNI_CILIUM:-}
+CILIUM_VERSION=${CILIUM_VERSION:-1.19.12}
+NO_METALLB=${NO_METALLB:-}
 CALICO_VERSION=${CALICO_VERSION:-v3.33.1}
 
 for t in kind kubectl helm docker jq openssl; do command -v "$t" >/dev/null || {
@@ -63,14 +69,23 @@ for c in "${CLUSTERS[@]}"; do
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 networking:
-  disableDefaultCNI: $([[ -n $CNI_CALICO ]] && echo true || echo false)
+  disableDefaultCNI: $([[ -n $CNI_CALICO || -n $CNI_CILIUM ]] && echo true || echo false)
+$([[ -n $CNI_CILIUM ]] && echo '  kubeProxyMode: "none"')
   podSubnet: 10.1$i.0.0/16
   serviceSubnet: 10.11$i.0.0/16
 nodes:
   - role: control-plane
     image: $NODE_IMAGE
 CFG
-    kind create cluster --name "$name" --config "$LAB/kind-$c.yaml" ${CNI_CALICO:+--wait 0s} >/dev/null
+    kind create cluster --name "$name" --config "$LAB/kind-$c.yaml" ${CNI_CALICO:+--wait 0s} ${CNI_CILIUM:+--wait 0s} >/dev/null
+    if [[ -n $CNI_CILIUM ]]; then
+        [[ -f $LAB/dl/cilium-$CILIUM_VERSION.tgz ]] || helm pull cilium --repo https://helm.cilium.io --version "$CILIUM_VERSION" -d "$LAB/dl" >/dev/null
+        helm --kube-context "kind-$name" upgrade --install cilium "$LAB/dl/cilium-$CILIUM_VERSION.tgz" -n kube-system \
+            --set ipam.mode=kubernetes --set kubeProxyReplacement=true --set "k8sServiceHost=$name-control-plane" --set k8sServicePort=6443 \
+            --set bgpControlPlane.enabled=true --set operator.replicas=1 --set hubble.enabled=false --set envoy.enabled=false \
+            --wait --timeout 300s >/dev/null
+        kubectl --context "kind-$name" wait --for=condition=Ready node --all --timeout=300s >/dev/null
+    fi
     if [[ -n $CNI_CALICO ]]; then
         # KubeSlice's own kind topology disables kindnet and installs Calico
         curl -sL "https://raw.githubusercontent.com/projectcalico/calico/$CALICO_VERSION/manifests/calico.yaml" |
@@ -99,6 +114,7 @@ CFG
 log "MetalLB on the Members (the east-west gateways and ingress gateways need LoadBalancer addresses)"
 pool=10
 for dc in "${DCS[@]}"; do
+    [[ -n $NO_METALLB ]] && break
     k "$dc" apply -f "$LAB/metallb-native.yaml" >/dev/null
     k "$dc" -n metallb-system rollout status deploy/controller --timeout=180s >/dev/null
     k "$dc" -n metallb-system rollout status ds/speaker --timeout=180s >/dev/null

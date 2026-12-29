@@ -9761,6 +9761,32 @@ spec:
                       Network selects the steering substrate on top of endpoint admission:
                       None (the default) or Istio. Existing objects without it behave as before.
                     properties:
+                      anycast:
+                        description: |-
+                          Anycast configures the shared address every Member advertises over BGP.
+                          Only with type Anycast.
+                        properties:
+                          pool:
+                            description: |-
+                              Pool names the MetalLB IPAddressPool to take the address from, when the address
+                              belongs to more than one. MetalLB only.
+                            type: string
+                          provider:
+                            description: 'Provider is the BGP speaker that advertises
+                              the address: MetalLB or Cilium.'
+                            enum:
+                            - MetalLB
+                            - Cilium
+                            type: string
+                          vip:
+                            description: |-
+                              VIP is the shared address, the same in every Member. It must belong to an address
+                              pool of the provider in every Member (an IPAddressPool, or a CiliumLoadBalancerIPPool).
+                            type: string
+                        required:
+                        - provider
+                        - vip
+                        type: object
                       istio:
                         description: |-
                           Istio configures the Istio multicluster mesh the Members are joined in.
@@ -9825,11 +9851,12 @@ spec:
                         type: object
                       type:
                         description: |-
-                          Type: None (default, endpoint admission only) or Istio. KubeSlice is
+                          Type: None (default, endpoint admission only), Istio, or Anycast. KubeSlice is
                           intentionally not a value.
                         enum:
                         - None
                         - Istio
+                        - Anycast
                         type: string
                     type: object
                   ports:

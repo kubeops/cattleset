@@ -14,6 +14,9 @@ that the documents match the code.
 | 6 | Active-passive over an Istio multicluster mesh | as 1 | single writer, kept out of the mesh | one DC, reachable from both through the mesh | the database | [06](06-istio.md) |
 | 7 | Active-passive over a KubeSlice slice | as 1 | single writer, kept off the slice | one DC, reachable from both through the slice, with a lag | the database, then the slice (21 s to over 78 s) | [07](07-kubeslice.md) |
 | 8 | Active-passive with k8gb GSLB and the Gateway API | as 1 | single writer | one DC, named by DNS | the database, then k8gb and the TTL | [08](08-k8gb-gslb.md) |
+| 9 | Active-passive with an anycast address over BGP (MetalLB or Cilium) | as 1 | single writer | one DC, by one routed address | the database, then BGP | [09](09-anycast-bgp.md) |
+
+How traffic reaches the open site is a separate choice from the architectures above, and [networking.md](networking.md) compares every option (endpoint admission only, k8gb, Istio, anycast over BGP with MetalLB or Cilium, KubeSlice, an external load balancer) with what each needs, when to use it and what was measured.
 
 ## How to choose
 
@@ -63,6 +66,8 @@ real OCM v1.4.0 (`go test -tags ocm`, see TEST.md); two herds sharing a synced o
 **Verified on real KubeSlice:** architecture 7 was run on two kind clusters with KubeSlice 1.5.0 (controller, two workers, one slice, Calico v3.33.1), real OCM v1.4.0 and the CattleSet hub controller and gate agents (build 07b3c45): that a `ServiceExport` selecting only the application label bypasses the gate, what the `serving` label in the selector does, switchover and failback under load, the gate agent down, losing a whole Member, the database path, slice injection. The figures are in [07](07-kubeslice.md); the scripts are `hack/mesh-lab`.
 
 **Verified on real k8gb:** architecture 8 was run on two kind clusters with k8gb v1.1.0, Envoy Gateway v1.10.1, a real bind edge DNS and resolver, real OCM v1.4.0 and the CattleSet hub controller and gate agents: who answers, planned switchover and failback, losing a whole Member, and the upgrade of a legacy-group Gslb. The figures are in [08](08-k8gb-gslb.md); the scripts are `hack/traffic-lab`.
+
+**Verified on real BGP:** architecture 9 was run on two kind clusters with real MetalLB v0.16.2 and, separately, real Cilium 1.19.12 as the BGP speaker, each peering with a real FRRouting 10.3.0 router, real OCM v1.4.0 and the CattleSet hub controller and gate agents: the address advertised by only the admitted site, `externalTrafficPolicy` Local and Cluster with a closed site (Cilium advertises it under Cluster, MetalLB does not), planned switchover and failback, stopping a Member, and freezing one with short and with default BGP timers. The figures are in [09](09-anycast-bgp.md); the scripts are `hack/traffic-lab/anycast`.
 
 **Not verified:** the time a failover takes for architectures 2, 3, 4 and 5 (not measured); CPU-driven HPA scaling (needs metrics-server);
 dr-controlplane's behavior (the test plays it); OCM main's fix for ignored fields (not in

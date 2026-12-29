@@ -1,0 +1,35 @@
+# The platform team's objects on EACH Member, applied there directly (not through CattleSet).
+# MetalLB runs in BGP mode and peers with the router. The pool holds only the shared
+# address and is never assigned automatically: a Service gets it by naming it, which is
+# what CattleSet renders for traffic.network.type Anycast. Every Member has the same pool;
+# only myASN differs (64513 in dc-a, 64514 in dc-b, as the router expects).
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: anycast
+  namespace: metallb-system
+spec:
+  addresses:
+    - 10.200.0.10/32
+  autoAssign: false
+---
+apiVersion: metallb.io/v1beta2
+kind: BGPPeer
+metadata:
+  name: router
+  namespace: metallb-system
+spec:
+  myASN: 64513
+  peerASN: 64512
+  peerAddress: 172.31.0.250
+  holdTime: 9s
+---
+apiVersion: metallb.io/v1beta1
+kind: BGPAdvertisement
+metadata:
+  name: anycast
+  namespace: metallb-system
+spec:
+  ipAddressPools:
+    - anycast
+  aggregationLength: 32

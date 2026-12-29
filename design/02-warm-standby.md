@@ -20,6 +20,8 @@ flowchart LR
   a_db == replication ==> b_db
 ```
 
+How clients are steered to the open site (DNS, BGP, a mesh, a load balancer) is compared in [networking.md](networking.md).
+
 ## When to use it
 
 - You can accept a failover that waits for a scale-up, but want the application proven and

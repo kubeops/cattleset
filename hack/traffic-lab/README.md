@@ -21,6 +21,12 @@ hack/traffic-lab/k8gb/up.sh            # Envoy Gateway, k8gb, bind (edge DNS) an
 hack/mesh-lab/app.sh 08-k8gb-gslb      # (with env.sh sourced) the design manifests, applied to the hub
 hack/traffic-lab/k8gb/run.sh steady planned kill
 hack/traffic-lab/k8gb/migrate.sh       # the upgrade of a legacy-group Gslb (OLD_BIN, NEW_BIN)
+hack/traffic-lab/istio/run.sh rule steady planned kill killnodr   # after hack/mesh-lab/istio.sh, istio-ingress.sh, clients.sh, app.sh 06-istio
+hack/traffic-lab/anycast/router.sh up  # FRRouting container peering with both Members, and two clients behind it
+hack/traffic-lab/anycast/metallb.sh    # MetalLB BGP objects (for Cilium: CNI_CILIUM=1 NO_METALLB=1 base.sh, then anycast/cilium.sh)
+hack/mesh-lab/app.sh 09-anycast-bgp/metallb   # or 09-anycast-bgp/cilium
+hack/traffic-lab/anycast/run.sh steady policy planned kill   # KILL_CMD=pause freezes the node instead of stopping it
+hack/traffic-lab/anycast/routes.sh 150 # the router's next hops for the address every 0.5 s
 hack/traffic-lab/down.sh               # delete the lab (ALL=1 also the network and $LAB)
 ```
 

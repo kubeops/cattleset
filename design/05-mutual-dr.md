@@ -26,6 +26,8 @@ flowchart LR
   b_ldb == replication ==> a_ldb
 ```
 
+How clients are steered to the open site (DNS, BGP, a mesh, a load balancer) is compared in [networking.md](networking.md).
+
 ## When to use it
 
 - You want both DCs earning their keep, and neither DC fully idle.

@@ -105,6 +105,7 @@ func renderService(cs *api.CattleSet, spec *gate.GateSpec) (*core.Service, error
 		svcSpec.ExternalTrafficPolicy = t.ExternalTrafficPolicy
 		svcSpec.LoadBalancerClass = t.LoadBalancerClass
 	}
+	annotations = applyAnycast(cs, &svcSpec, annotations)
 	return &core.Service{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
 		ObjectMeta: metav1.ObjectMeta{
@@ -126,6 +127,48 @@ func renderedLabels(cs *api.CattleSet, cluster *string) map[string]string {
 	}
 	if cluster != nil {
 		out[api.ClusterNameLabel] = *cluster
+	}
+	return out
+}
+
+// Annotations of the BGP providers that pin a LoadBalancer Service to one address.
+const (
+	metallbIPsAnnotation  = "metallb.io/loadBalancerIPs"
+	metallbPoolAnnotation = "metallb.io/address-pool"
+	ciliumIPsAnnotation   = "lbipam.cilium.io/ips"
+)
+
+// applyAnycast shapes the Service of a herd with traffic.network.type Anycast: a
+// LoadBalancer holding the shared address, with externalTrafficPolicy Local unless the
+// user chose otherwise. Local is the safe default, measured on both providers: Cilium
+// advertises a Cluster-policy address from every node whether or not the Service has an
+// endpoint, so a closed site still attracts traffic and drops it; with Local it
+// advertises only from a node that holds a local endpoint, and a closed site has none.
+// MetalLB withdraws the address in both policies, but Local also keeps the client
+// address. The webhook rejects Cluster for Cilium. Nothing else changes for a herd
+// without the Anycast network.
+func applyAnycast(cs *api.CattleSet, spec *core.ServiceSpec, annotations map[string]string) map[string]string {
+	n := cs.Spec.Traffic.Network
+	if n == nil || n.Type != api.NetworkTypeAnycast || n.Anycast == nil {
+		return annotations
+	}
+	a := n.Anycast
+	spec.Type = core.ServiceTypeLoadBalancer
+	if spec.ExternalTrafficPolicy == "" {
+		spec.ExternalTrafficPolicy = core.ServiceExternalTrafficPolicyLocal
+	}
+	out := map[string]string{}
+	for k, v := range annotations {
+		out[k] = v
+	}
+	switch a.Provider {
+	case api.AnycastProviderMetalLB:
+		out[metallbIPsAnnotation] = a.VIP
+		if a.Pool != "" {
+			out[metallbPoolAnnotation] = a.Pool
+		}
+	case api.AnycastProviderCilium:
+		out[ciliumIPsAnnotation] = a.VIP
 	}
 	return out
 }

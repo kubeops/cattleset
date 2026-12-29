@@ -133,7 +133,9 @@ func loadDesign(t *testing.T) map[string]*designUnit {
 				}
 				u.mesh = append(u.mesh, m)
 				continue
-			case "gateway.networking.k8s.io/v1 Gateway", "gateway.networking.k8s.io/v1 GatewayClass":
+			case "metallb.io/v1beta1 IPAddressPool", "metallb.io/v1beta2 BGPPeer", "metallb.io/v1beta1 BGPAdvertisement",
+				"cilium.io/v2 CiliumLoadBalancerIPPool", "cilium.io/v2 CiliumBGPPeerConfig", "cilium.io/v2 CiliumBGPAdvertisement", "cilium.io/v2 CiliumBGPClusterConfig",
+				"gateway.networking.k8s.io/v1 Gateway", "gateway.networking.k8s.io/v1 GatewayClass":
 				// The platform's, like the mesh objects: the harness checks they decode and that
 				// the herd's route names a Gateway that is there.
 				m := &unstructured.Unstructured{}
@@ -168,7 +170,7 @@ func loadDesign(t *testing.T) map[string]*designUnit {
 // designWantUnits is the number of manifest directories the documents describe: the
 // six architectures, of which the pilot light and the active-active ones have two
 // variants each.
-const designWantUnits = 9
+const designWantUnits = 11
 
 func sortedUnits(units map[string]*designUnit) []*designUnit {
 	names := make([]string, 0, len(units))
@@ -199,6 +201,8 @@ var (
 		"06-istio":                    {"orders-db": postgres("orders-db")},
 		"07-kubeslice":                {"orders-db": postgres("orders-db")},
 		"08-k8gb-gslb":                {"orders-db": postgres("orders-db")},
+		"09-anycast-bgp/metallb":      {"orders-db": postgres("orders-db")},
+		"09-anycast-bgp/cilium":       {"orders-db": postgres("orders-db")},
 		"02-warm-standby":             {"orders-db": postgres("orders-db")},
 		"03-pilot-light/plain":        {"orders-db": postgres("orders-db")},
 		"03-pilot-light/autoscaled":   {"orders-db": postgres("orders-db")},
@@ -483,5 +487,39 @@ func TestDesignK8gbGatewayIsTheOneTheRouteNames(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("no Gateway %v with the listener the route attaches to in the document's platform objects", ref)
+	}
+}
+
+// Anycast: the herd names the shared address and the provider, and the platform's objects
+// must hold that address in a pool and peer with the router. The harness cannot run BGP;
+// it checks the one seam that two documents can disagree on, the address.
+func TestDesignAnycastAddressIsInThePlatformPool(t *testing.T) {
+	units := loadDesign(t)
+	for name, kind := range map[string]string{"09-anycast-bgp/metallb": "IPAddressPool", "09-anycast-bgp/cilium": "CiliumLoadBalancerIPPool"} {
+		u := units[name]
+		if u == nil || len(u.herds) != 1 {
+			t.Fatalf("%s: want one herd, got %v", name, u)
+		}
+		n := u.herds[0].Spec.Traffic.Network
+		if n == nil || n.Type != api.NetworkTypeAnycast || n.Anycast == nil {
+			t.Fatalf("%s: the herd needs traffic.network.type Anycast", name)
+		}
+		wantProvider := map[string]string{"IPAddressPool": api.AnycastProviderMetalLB, "CiliumLoadBalancerIPPool": api.AnycastProviderCilium}[kind]
+		if n.Anycast.Provider != wantProvider {
+			t.Errorf("%s: provider %s, the platform objects are %s's", name, n.Anycast.Provider, wantProvider)
+		}
+		var found bool
+		for _, m := range u.platform {
+			if m.GetKind() != kind {
+				continue
+			}
+			raw := string(mustJSON(t, m.Object))
+			if strings.Contains(raw, n.Anycast.VIP+"/32") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: no %s holds %s/32", name, kind, n.Anycast.VIP)
+		}
 	}
 }

@@ -22,6 +22,8 @@ flowchart LR
   a_db <== replicates ==> b_db
 ```
 
+How clients are steered to the open site (DNS, BGP, a mesh, a load balancer) is compared in [networking.md](networking.md).
+
 ## When to use it
 
 - Stateless services (`stateless/`) and services over a leaderless, geo-native database (`leaderless/`:

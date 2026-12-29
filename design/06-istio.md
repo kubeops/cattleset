@@ -29,6 +29,8 @@ flowchart LR
   hub -.-> B
 ```
 
+How clients are steered to the open site (DNS, BGP, a mesh, a load balancer) is compared in [networking.md](networking.md).
+
 ## When to use it
 
 - Callers in the standby Member (a second tier, a batch job, an ingress gateway there) must keep working
