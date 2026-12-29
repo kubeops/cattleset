@@ -161,6 +161,13 @@ func decideReplicasClaim(in claimInput) claimDecision {
 	if since.IsZero() {
 		since = in.Now
 	}
+	if !in.Healthy {
+		// Only time in which the site could be read counts toward the timeout: a DC
+		// that is down for an hour during the upgrade must not come back already
+		// given up on. The clock restarts at every pass the site cannot be read, so
+		// it measures the readable stretch since, and the manifest stays frozen.
+		return claimDecision{Phase: replicasIgnore, Freeze: true, Since: in.Now.UTC().Format(time.RFC3339)}
+	}
 	sinceStr := since.UTC().Format(time.RFC3339)
 	if in.Now.Sub(since) > replicasClaimTimeout {
 		return claimDecision{

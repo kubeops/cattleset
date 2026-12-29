@@ -430,3 +430,33 @@ func TestClaimStrategyOnlyForTheClaimPhase(t *testing.T) {
 		t.Fatalf("claimIgnorePaths = %s", raw)
 	}
 }
+
+// A DC that is down longer than the timeout during the upgrade must not come back
+// already given up on: the unverified marker is final, and the Deployment would
+// lose its count on the next template change.
+func TestClaimTimeoutOnlyCountsTimeTheSiteCouldBeRead(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	started := now.Add(-time.Hour)
+	down := decideReplicasClaim(claimInput{Since: started, Healthy: false, Floor: 4, Now: now})
+	if down.Owner == api.ReplicasOwnerUnverified || down.EventReason != "" {
+		t.Fatalf("gave up while the site was down: %+v", down)
+	}
+	if !down.Freeze || down.Phase != replicasIgnore {
+		t.Fatalf("the manifest must stay frozen while the site is down: %+v", down)
+	}
+	if down.Since != now.Format(time.RFC3339) {
+		t.Fatalf("the clock must restart while unreadable, Since = %q", down.Since)
+	}
+	// The site returns: the next readable pass is nowhere near the timeout and claims.
+	back := now.Add(time.Minute)
+	fb := siteFeedback{uid: "u1", specReplicas: 4, hasSpecReplicas: true}
+	got := decideReplicasClaim(claimInput{Since: now, FB: fb, Healthy: true, Floor: 4, Now: back})
+	if got.Phase != replicasClaim || got.Replicas != 4 || got.Owner == api.ReplicasOwnerUnverified {
+		t.Fatalf("after the return the live count was not claimed: %+v", got)
+	}
+	// Readable time still counts: a site that stays readable and unconfirmed gives up.
+	late := decideReplicasClaim(claimInput{Since: started, FB: siteFeedback{}, Healthy: true, Floor: 4, Now: now})
+	if late.Owner != api.ReplicasOwnerUnverified {
+		t.Fatalf("a readable site must still give up after the timeout: %+v", late)
+	}
+}
