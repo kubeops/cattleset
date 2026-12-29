@@ -95,7 +95,7 @@ ClusterRole `cattleset-metrics-reader` to Prometheus's ServiceAccount on the hub
 
 Conditions on the CattleSet: `Available`, `Progressing` (`RolloutHeld`, `RollingOut`, `ProgressDeadlineExceeded`,
 `Converged`), `Admitted`, `SitesHealthy` (names each unhealthy site and why), `GateAgentStale`, `DataTierStalled`,
-`CapacityHeld`, `DependenciesSynced`. The same state is exported as metrics (`cattleset_*`).
+`CapacityHeld`, `DependenciesSynced`, `AdoptionComplete`. The same state is exported as metrics (`cattleset_*`).
 
 | Symptom | Look at |
 |---|---|

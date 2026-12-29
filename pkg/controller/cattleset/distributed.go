@@ -407,6 +407,25 @@ func staleMembers(health map[string]LeaseObservation) map[string]bool {
 	return stale
 }
 
+// previousSurge says whether the previous pass left the herd surged: some Member
+// above its base share while another is at or below it. A lost site is fail-static,
+// so it stays at its base while the survivors take its share. A sum above replicas
+// is not the same thing: a plain scale-down (a user, KEDA) leaves every site above
+// its new base, and must not make a site that is merely mid-rollout look lost. The
+// bases are the current ones, so a herd resized during a surge keeps its hold as
+// long as the survivors are still above the new share.
+func previousSurge(prev map[string]SiteDesired, base map[string]int32, members []string) bool {
+	above, atOrBelow := false, false
+	for _, c := range members {
+		if prev[c].Replicas > base[c] {
+			above = true
+		} else {
+			atOrBelow = true
+		}
+	}
+	return above && atOrBelow
+}
+
 // holdSurgeWhileRecovering keeps a returning Member counted as lost, so the
 // survivors keep the surge they took when it went down, until the Member is
 // serving again. Capacity scales down late: the health Lease of a returning DC
@@ -418,19 +437,14 @@ func staleMembers(health map[string]LeaseObservation) map[string]bool {
 // A Member is recovering when it is alive but was reported unhealthy on the last
 // pass, or when the herd is still surged and the Member is not serving at its
 // base share yet (that many available pods, and admitted when there is a gate).
-// The surge is what the previous pass rendered: a herd whose sites sum to more
-// than replicas.
+// The surge is what the previous pass rendered, see previousSurge.
 func holdSurgeWhileRecovering(cs *api.CattleSet, in PostureInput, members []string, stale map[string]bool, views map[string]siteView, gated bool) map[string]bool {
 	prevHealthy := map[string]bool{}
 	for _, s := range cs.Status.Sites {
 		prevHealthy[s.ClusterName] = s.Healthy
 	}
-	var prevTotal int32
-	for _, c := range members {
-		prevTotal += in.Previous[c].Replicas
-	}
-	surged := prevTotal > in.Replicas
 	base := activeActiveBase(in, members)
+	surged := previousSurge(in.Previous, base, members)
 	var out map[string]bool
 	mark := func(c string) {
 		if out == nil {
@@ -456,7 +470,10 @@ func holdSurgeWhileRecovering(cs *api.CattleSet, in PostureInput, members []stri
 			// its local instance is ready, with no application pod up yet.
 			serving = serving && v.Admitted
 		}
-		if (wasDown && surged) || (surged && !serving && base[c] > 0) {
+		// A Member the previous pass rendered above its base is a survivor carrying
+		// the surge: short of pods is not the same as coming back.
+		survivor := in.Previous[c].Replicas > base[c]
+		if surged && (wasDown || (!serving && !survivor && base[c] > 0)) {
 			mark(c)
 		}
 	}

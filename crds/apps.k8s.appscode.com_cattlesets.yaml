@@ -9907,7 +9907,7 @@ spec:
                   Conditions: Available, Progressing, PostureConverged, FailoverInProgress,
                   LeaseAccessible, Admitted, OrderingConfigured, DependenciesReady,
                   GroupBlocked, DataTierStalled, SwitchoverInProgress, CapacityHeld,
-                  GateAgentStale, DependenciesSynced.
+                  GateAgentStale, DependenciesSynced, AdoptionComplete, SitesHealthy.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

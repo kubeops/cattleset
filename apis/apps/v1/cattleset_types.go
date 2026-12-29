@@ -550,7 +550,7 @@ type CattleSetStatus struct {
 	// Conditions: Available, Progressing, PostureConverged, FailoverInProgress,
 	// LeaseAccessible, Admitted, OrderingConfigured, DependenciesReady,
 	// GroupBlocked, DataTierStalled, SwitchoverInProgress, CapacityHeld,
-	// GateAgentStale, DependenciesSynced.
+	// GateAgentStale, DependenciesSynced, AdoptionComplete, SitesHealthy.
 	// +optional
 	// +patchMergeKey=type
 	// +patchStrategy=merge

@@ -21,6 +21,8 @@ import (
 	"time"
 
 	api "kubeops.dev/cattleset/apis/apps/v1"
+
+	"k8s.io/utils/ptr"
 )
 
 // activeActiveHerd is a database-free herd over two Member DCs, six replicas.
@@ -123,4 +125,44 @@ func TestAdoptionEndsWhenEveryoneHasBeenReadyOnce(t *testing.T) {
 	h.siteUp("spoke-1", siteState{available: 6, pods: 6, admission: "NotActiveHere", beat: h.now})
 	h.reconcile()
 	h.wantDesired("A is the local incumbent but adoption is over", 3, 6)
+}
+
+// A plain scale-down of a healthy herd (a user, KEDA) leaves every site above its
+// new base share. It is not a surge, so a site that is mid-rollout (fewer available
+// pods than its new share) must not be treated as lost and make the other surge.
+func TestActiveActiveScaleDownIsNotASurge(t *testing.T) {
+	h := activeActiveHerd(t)
+	h.wantDesired("steady", 3, 3)
+
+	h.siteUp("spoke-2", siteState{available: 1, pods: 3}) // mid-rollout
+	cs := h.cs()
+	cs.Spec.Replicas = ptr.To[int32](4)
+	if err := h.c.Update(ctx, cs); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile()
+	h.wantDesired("scaled down 6 to 4 while spoke-2 is below its new share", 2, 2)
+}
+
+// A genuine surge survives a change of replicas made during it, as long as the
+// survivor is still above its new share.
+func TestActiveActiveSurgeSurvivesAScaleUpDuringIt(t *testing.T) {
+	h := activeActiveHerd(t)
+	h.now = h.now.Add(2 * time.Minute)
+	h.dcDead("spoke-1")
+	h.reconcile()
+	h.wantDesired("spoke-1 lost", 3, 6)
+
+	h.now = h.now.Add(5 * time.Minute)
+	h.dcHealthy("spoke-1", "spoke-2")
+	h.siteUp("spoke-1", siteState{available: 0, pods: 3})
+	cs := h.cs()
+	cs.Spec.Replicas = ptr.To[int32](8) // new shares 4 and 4, the survivor runs 6
+	if err := h.c.Update(ctx, cs); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile()
+	if got := h.desired("spoke-2"); got <= 4 {
+		t.Fatalf("the surge was dropped while spoke-1 is not serving: spoke-2 desired %d, want above its share of 4", got)
+	}
 }
