@@ -62,8 +62,15 @@ func renderService(cs *api.CattleSet, spec *gate.GateSpec) (*core.Service, error
 	}
 	var annotations map[string]string
 	if spec != nil {
+		// The gate agent restores any key of the herd's own selector that a later apply
+		// removed (see GateSpec.Selector).
+		withSelector := *spec
+		withSelector.Selector = make(map[string]string, len(selector))
+		for k, v := range selector {
+			withSelector.Selector[k] = v
+		}
 		selector[api.AdmittedSelectorKey] = api.AdmittedSelectorValue
-		raw, err := spec.Encode()
+		raw, err := withSelector.Encode()
 		if err != nil {
 			return nil, err
 		}

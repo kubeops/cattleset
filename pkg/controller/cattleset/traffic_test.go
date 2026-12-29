@@ -17,10 +17,12 @@ limitations under the License.
 package cattleset
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
 	api "kubeops.dev/cattleset/apis/apps/v1"
+	"kubeops.dev/cattleset/pkg/controller/gate"
 
 	"github.com/google/go-cmp/cmp"
 	core "k8s.io/api/core/v1"
@@ -262,5 +264,32 @@ func TestIstioNetworkDoesNotTouchThePodTemplate(t *testing.T) {
 	mesh := istioHerd()
 	if revisionHash(plain.Spec.Template) != revisionHash(mesh.Spec.Template) {
 		t.Fatal("the network type changed the pod template")
+	}
+}
+
+// The gate annotation carries the herd's own selector so the agent can put back a key that
+// a later server-side apply of the Service removed (gate.GateSpec.Selector).
+func TestGatedServiceCarriesTheBaseSelectorForTheAgent(t *testing.T) {
+	cs := trafficHerd()
+	svc, err := renderService(cs, &gate.GateSpec{Version: gate.SpecVersion, Mode: gate.GateModeTiers, AppLease: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec gate.GateSpec
+	if err := json.Unmarshal([]byte(svc.Annotations[api.GateAnnotation]), &spec); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{}
+	for k, v := range cs.Spec.Selector.MatchLabels {
+		want[k] = v
+	}
+	if diff := cmp.Diff(want, spec.Selector); diff != "" {
+		t.Errorf("gate selector (-want +got):\n%s", diff)
+	}
+	if _, ok := spec.Selector[api.AdmittedSelectorKey]; ok {
+		t.Error("the admission term must not be part of the base selector")
+	}
+	if svc.Spec.Selector[api.AdmittedSelectorKey] == "" {
+		t.Error("the Service must still start closed")
 	}
 }

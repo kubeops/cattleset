@@ -209,6 +209,16 @@ func (a *Agent) apply(ctx context.Context, svc *core.Service, d Decision, spec G
 	if want.Spec.Selector == nil {
 		want.Spec.Selector = map[string]string{}
 	}
+	repaired := false
+	for k, v := range spec.Selector {
+		if k == api.AdmittedSelectorKey {
+			continue
+		}
+		if _, ok := want.Spec.Selector[k]; !ok {
+			want.Spec.Selector[k] = v
+			repaired = true
+		}
+	}
 	if d.Admit {
 		delete(want.Spec.Selector, api.AdmittedSelectorKey)
 	} else {
@@ -228,7 +238,7 @@ func (a *Agent) apply(ctx context.Context, svc *core.Service, d Decision, spec G
 	if prev, err := time.Parse(time.RFC3339, svc.Annotations[api.AdmissionHeartbeatAnnotation]); err == nil {
 		beatDue = now.Sub(prev) >= a.heartbeatEvery()
 	}
-	if flipped || reasonChanged || beatDue {
+	if flipped || reasonChanged || beatDue || repaired {
 		want.Annotations[api.AdmissionHeartbeatAnnotation] = now.UTC().Format(time.RFC3339)
 		// Optimistic lock: the patch is computed against the cached Service, and a
 		// cache that has not yet seen this agent's own last write would make a

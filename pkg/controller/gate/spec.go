@@ -78,6 +78,16 @@ type GateSpec struct {
 	DrainPodLabel bool `json:"drainPodLabel,omitempty"`
 
 	Tiers []GateTier `json:"tiers,omitempty"`
+
+	// Selector is the herd's own Service selector, without the admission term. The
+	// agent is the selector's only writer after creation (the work agent ignores
+	// spec.selector), and a server-side apply that stops sending a field it owned
+	// removes it: the first change to the Service after it was created (an annotation,
+	// externalTrafficPolicy) took the work agent's last claim on the keys and left a
+	// Service with no selector, which selects nothing for good. The agent puts back any
+	// key of this selector that is missing. It never removes or changes one, so it is
+	// safe next to a user's own edit.
+	Selector map[string]string `json:"selector,omitempty"`
 }
 
 // DefaultMarkerMaxAgeSeconds is pg-coordinator's marker TTL.

@@ -528,3 +528,35 @@ func TestCoordinationContractIsPinned(t *testing.T) {
 		}
 	}
 }
+
+// A server-side apply that stops sending the selector removes the keys the work agent
+// owned, so a Service edited once after creation was left with no selector and selected
+// nothing for good (reproduced on OCM v1.4.0 with a MetalLB LoadBalancer whose
+// externalTrafficPolicy was edited). The agent puts the herd's own keys back, closed or
+// open, and leaves the rest alone.
+func TestAgentRestoresTheHerdSelectorAWorkAgentApplyRemoved(t *testing.T) {
+	spec := herdSpec(15)
+	spec.Selector = map[string]string{"app": "orders-api"}
+	svc := herdService(t, spec)
+	svc.Spec.Selector = map[string]string{} // as left by the apply
+	s := newSpoke(t, svc, herdPod("api-0"))
+	s.setMarker("primary-dc-pg-docs", here, "")
+	s.setPrimaryEndpoint(true)
+
+	s.reconcile()
+	if got := s.svc().Spec.Selector; got["app"] != "orders-api" || len(got) != 1 {
+		t.Fatalf("selector after an open pass = %v, want only app=orders-api", got)
+	}
+	if got := s.podLabel("api-0"); got != "true" {
+		t.Fatalf("the pods were not labeled: %q", got)
+	}
+
+	// Closed: the key comes back beside the admission term.
+	svc2 := herdService(t, spec)
+	svc2.Spec.Selector = map[string]string{api.AdmittedSelectorKey: api.AdmittedSelectorValue}
+	s2 := newSpoke(t, svc2, herdPod("api-0"))
+	s2.reconcile()
+	if got := s2.svc().Spec.Selector; got["app"] != "orders-api" || got[api.AdmittedSelectorKey] == "" {
+		t.Fatalf("selector after a closed pass = %v", got)
+	}
+}
