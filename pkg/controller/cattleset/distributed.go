@@ -251,7 +251,17 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 	}
 	maxUnavailable := r.maxUnavailableOf(cs)
 	rollSites := r.gatherRolloutSites(cs, sites, views)
+	// A pilot-light standby would converge at once on a template it never ran. With
+	// standbyCanary it is judged at one replica instead, so the serving site waits
+	// until the new template has a pod available in the standby.
+	canary := wantCanaries(cs, d.Mode, sites, views, rollSites)
+	for i := range rollSites {
+		if canary[rollSites[i].ClusterName] {
+			rollSites[i].Desired = 1
+		}
+	}
 	plan := rolloutPlan(cs.Spec.RolloutOrder, maxUnavailable, rollSites, holdReason != "")
+	canaryRunning := map[string]bool{}
 
 	servingDC := firstAdmitted(views, members)
 	// The GSLB primary is where traffic is admitted now; while no site is
@@ -288,7 +298,17 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 		if cs.Spec.RolloutOnSyncChange && allowUpdate && (err != nil || !depsCurrent(res.Work)) {
 			allowUpdate = false
 		}
-		if err := r.applySiteManifestWork(ctx, cs, site, d.Gate, d.Mode, primaryDC, allowUpdate); err != nil {
+		// The canary starts only when the template is allowed to move, and a started
+		// one is kept while the rollout is held: its pod is the evidence.
+		target := siteRevision(cs, site.ClusterName)
+		runCanary := canary[site.ClusterName] && (allowUpdate || v.hubRevision() == target)
+		if runCanary {
+			canaryRunning[site.ClusterName] = true
+			if v.hubRevision() != target {
+				r.event(cs, core.EventTypeNormal, "StandbyCanaryStarted", fmt.Sprintf("running one replica of the new template in standby %s before the serving site takes it", site.ClusterName))
+			}
+		}
+		if err := r.applySiteManifestWork(ctx, cs, site, d.Gate, d.Mode, primaryDC, allowUpdate, runCanary, v); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -330,7 +350,7 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 	r.writeStatus(cs, statusFacts{
 		pp: pp, rules: rules, ord: ord, derived: d, appObs: appObs, health: health,
 		views: views, sites: sites, hold: hold, swPlan: swPlan,
-		rollout: rollSites, rolloutHold: holdReason, maxUnavailable: maxUnavailable,
+		rollout: rollSites, rolloutHold: holdReason, maxUnavailable: maxUnavailable, canary: canaryRunning,
 		missing: missing, refused: refused, depsErr: depsErr, now: now,
 		stalled: stalled, stalledKnown: stalledKnown,
 		heartbeatStaleAfter: r.heartbeatStaleAfter(),
@@ -338,7 +358,12 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 	if err := r.Status().Update(ctx, cs); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: nextWake(now, append(append([]LeaseObservation{appObs}, depObs...), healthList(health)...))}, nil
+	wake := nextWake(now, append(append([]LeaseObservation{appObs}, depObs...), healthList(health)...))
+	if len(canaryRunning) > 0 && wake > minRequeue {
+		// The canary goes back to zero in the pass after its proof is recorded.
+		wake = minRequeue
+	}
+	return ctrl.Result{RequeueAfter: wake}, nil
 }
 
 // holdSwitchover is the rollout hold reason while a planned switchover runs.
@@ -554,14 +579,55 @@ func postureInput(cs *api.CattleSet, rules []petsetapi.DistributionRule, mode ap
 // applySiteManifestWork renders the site's Deployment, Service, PDB and traffic
 // objects, packs them into a ManifestWork, and server-side-applies it to the hub
 // with a single field manager.
-func (r *Reconciler) applySiteManifestWork(ctx context.Context, cs *api.CattleSet, site SiteDesired, spec *gate.GateSpec, mode api.CattleMode, primaryDC string, allowUpdate bool) error {
-	dep, err := r.siteDeployment(ctx, cs, site, allowUpdate)
+//
+// canary runs one replica of the Deployment in a standby that is at zero: the
+// Deployment alone. The HPA and the PDB follow the site's posture count (none at
+// zero), and the Service gate is rendered Closed, so the canary never receives
+// traffic whatever the data tier says.
+func (r *Reconciler) applySiteManifestWork(ctx context.Context, cs *api.CattleSet, site SiteDesired, spec *gate.GateSpec, mode api.CattleMode, primaryDC string, allowUpdate, canary bool, v siteView) error {
+	hpa := renderHPA(cs, site)
+	raw := siteFeedback{}
+	if v.ManifestWork != nil {
+		raw = readFeedbackFromMW(v.ManifestWork)
+	}
+	live := raw.replicas > 0
+
+	// How the Deployment is applied: plainly while the site has no pods, with the
+	// ignore rule on replicas once it has, and through the one-time ownership move
+	// for a Deployment that an older controller created (replicas_claim.go).
+	phase := replicasPlain
+	var dec claimDecision
+	if hpa != nil && live {
+		dec = decideReplicasClaim(claimInput{
+			Owner:   v.annotation(api.ReplicasOwnerAnnotation),
+			Since:   v.annotationTime(api.ReplicasClaimSinceAnnotation),
+			FB:      ifHealthy(v, raw),
+			Healthy: v.Healthy,
+			Floor:   site.Replicas,
+			Now:     r.now(),
+		})
+		phase = dec.Phase
+	}
+
+	rendered := site
+	if canary {
+		rendered.Replicas = 1
+	}
+	dep, err := r.siteDeployment(ctx, cs, rendered, allowUpdate, dec.Freeze)
 	if err != nil {
 		return err
 	}
+	if phase == replicasClaim {
+		n := dec.Replicas
+		dep.Spec.Replicas = &n
+	}
 	objs := []client.Object{dep}
 
-	svc, err := renderService(cs, spec)
+	gateSpec := spec
+	if canary && spec != nil {
+		gateSpec = closedGate(spec)
+	}
+	svc, err := renderService(cs, gateSpec)
 	if err != nil {
 		return err
 	}
@@ -571,26 +637,70 @@ func (r *Reconciler) applySiteManifestWork(ctx context.Context, cs *api.CattleSe
 	if pdb := renderPDB(cs, site); pdb != nil {
 		objs = append(objs, pdb)
 	}
-	if hpa := renderHPA(cs, site); hpa != nil {
+	if hpa != nil {
 		objs = append(objs, hpa)
 	}
 
-	mw, err := buildManifestWork(cs, site, objs, spec != nil, r.siteHasPods(ctx, cs, site.ClusterName))
+	mw, err := buildManifestWork(cs, site, objs, spec != nil, phase)
 	if err != nil {
 		return err
+	}
+	// The ownership move's state is carried from the ManifestWork as it is: the
+	// apply below owns the annotations, so one left out would be removed.
+	ann := map[string]string{}
+	if phase == replicasPlain {
+		if o := v.annotation(api.ReplicasOwnerAnnotation); o != "" {
+			ann[api.ReplicasOwnerAnnotation] = o
+		}
+	} else {
+		if dec.Owner != "" {
+			ann[api.ReplicasOwnerAnnotation] = dec.Owner
+		}
+		if dec.Since != "" {
+			ann[api.ReplicasClaimSinceAnnotation] = dec.Since
+		}
+	}
+	if len(ann) > 0 {
+		mw.Annotations = ann
 	}
 	if err := r.Patch(ctx, mw, client.Apply, client.FieldOwner(api.FieldManager), client.ForceOwnership); err != nil {
 		return err
 	}
+	if dec.EventReason != "" {
+		r.event(cs, dec.EventType, dec.EventReason, dec.EventMessage)
+	}
 	return r.applyTrafficWork(ctx, cs, site.ClusterName, mode, primaryDC)
 }
 
-// siteHasPods reports whether the site's Deployment has been seen running pods,
-// from the last ManifestWork feedback. A missing work, or feedback that has not
-// arrived yet, reads as no: the safe answer is the plain Update strategy, which
-// writes the hub's count (see buildManifestWork).
-func (r *Reconciler) siteHasPods(ctx context.Context, cs *api.CattleSet, cluster string) bool {
-	return r.readSiteFeedback(ctx, cs, cluster).replicas > 0
+// ifHealthy is the site's feedback, or nothing when the site cannot be read: a
+// spoke that stopped answering keeps its last values.
+func ifHealthy(v siteView, fb siteFeedback) siteFeedback {
+	if !v.Healthy {
+		return siteFeedback{}
+	}
+	return fb
+}
+
+// annotation reads one annotation of the site's ManifestWork.
+func (v siteView) annotation(key string) string {
+	if v.ManifestWork == nil {
+		return ""
+	}
+	return v.ManifestWork.Annotations[key]
+}
+
+func (v siteView) annotationTime(key string) time.Time {
+	t, err := time.Parse(time.RFC3339, v.annotation(key))
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// hubRevision is the revision the hub last wrote into the site's ManifestWork.
+// It is kept even for a site that cannot be read.
+func (v siteView) hubRevision() string {
+	return v.Feedback.revision
 }
 
 // applyTrafficWork applies the site's optional traffic objects (HTTPRoute, k8gb
@@ -643,12 +753,16 @@ func (r *Reconciler) applyDeps(ctx context.Context, cs *api.CattleSet, cluster s
 // site back (allowUpdate false) it keeps the pod template and revision the site
 // currently runs, so the new template does not reach it yet, while the new
 // replica count (posture) still applies: a failover is never held.
-func (r *Reconciler) siteDeployment(ctx context.Context, cs *api.CattleSet, site SiteDesired, allowUpdate bool) (*apps.Deployment, error) {
+//
+// freeze keeps the replica count the site's ManifestWork has as well. It is the
+// state in which an apply could take the count away (see replicas_claim.go), so the
+// Deployment manifest is not to change at all.
+func (r *Reconciler) siteDeployment(ctx context.Context, cs *api.CattleSet, site SiteDesired, allowUpdate, freeze bool) (*apps.Deployment, error) {
 	dep, err := renderSiteDeployment(cs, site)
 	if err != nil {
 		return nil, err
 	}
-	if allowUpdate {
+	if allowUpdate && !freeze {
 		return dep, nil
 	}
 	mw := &apiworkv1.ManifestWork{}
@@ -663,6 +777,10 @@ func (r *Reconciler) siteDeployment(ctx context.Context, cs *api.CattleSet, site
 	dep.Spec.Template = old.Spec.Template
 	if rev, has := old.Labels[api.RevisionLabel]; has {
 		dep.Labels[api.RevisionLabel] = rev
+	}
+	if freeze && old.Spec.Replicas != nil {
+		n := *old.Spec.Replicas
+		dep.Spec.Replicas = &n
 	}
 	return dep, nil
 }
@@ -819,6 +937,14 @@ type siteFeedback struct {
 	// back by a JSONPath feedback rule on the Service.
 	admission string
 	heartbeat time.Time
+
+	// uid is the spoke Deployment instance, specReplicas its spec.replicas, and
+	// replicasClaimed whether the claim manager's entry is in its managedFields.
+	// hasSpecReplicas tells a count of zero from a count not reported yet.
+	uid             string
+	specReplicas    int32
+	hasSpecReplicas bool
+	replicasClaimed bool
 }
 
 // readSiteFeedback pulls a site's rollout aggregates from its ManifestWork
@@ -855,6 +981,8 @@ func readFeedbackFromMW(mw *apiworkv1.ManifestWork) siteFeedback {
 					fb.generation = *v.Value.Integer
 				case feedbackObservedGeneration:
 					fb.observedGeneration = *v.Value.Integer
+				case feedbackSpecReplicas:
+					fb.specReplicas, fb.hasSpecReplicas = int32(*v.Value.Integer), true
 				}
 			case v.Value.String != nil:
 				switch v.Name {
@@ -862,6 +990,10 @@ func readFeedbackFromMW(mw *apiworkv1.ManifestWork) siteFeedback {
 					fb.spokeRevision = *v.Value.String
 				case feedbackProgressing:
 					fb.progressing = *v.Value.String
+				case feedbackUID:
+					fb.uid = *v.Value.String
+				case feedbackReplicasClaim:
+					fb.replicasClaimed = *v.Value.String != ""
 				case feedbackAdmission:
 					fb.admission = *v.Value.String
 				case feedbackHeartbeat:

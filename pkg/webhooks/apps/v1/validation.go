@@ -501,6 +501,14 @@ func WarnCattleSet(cs *api.CattleSet, refs resolvedRefs, arbiterHub bool) []stri
 	if refs.pp != nil && failoverGroupRefOf(refs.pp) != "" && refs.group == nil {
 		warns = append(warns, fmt.Sprintf("FailoverGroup %q does not exist yet: the Service stays closed (unadmitted) until it does and its dependencies have reported", failoverGroupRefOf(refs.pp)))
 	}
+	if t := cs.Spec.Topology; t != nil && t.StandbyCanary {
+		switch {
+		case t.Mode == api.CattleModeActiveActive:
+			warns = append(warns, "topology.standbyCanary applies to ActivePassive only: every site of an ActiveActive herd serves, so there is no standby to prove a template in")
+		case t.StandbyReplicas != nil && *t.StandbyReplicas != 0:
+			warns = append(warns, "topology.standbyCanary has no effect unless standbyReplicas is 0: a standby with pods already proves the new template before the serving site takes it")
+		}
+	}
 	listed := map[string]bool{}
 	for _, r := range cs.Spec.SyncResources {
 		listed[r.Kind+"/"+r.Name] = true

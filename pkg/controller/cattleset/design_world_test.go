@@ -64,6 +64,9 @@ type world struct {
 	podLag  map[string]int
 	pods    map[string]int32 // herd/dc -> available pods
 	pending map[string]int   // herd/dc -> steps until the pods the site is waiting for are up
+	// claimed is the herd/dc sites whose Deployment the played work agent has applied
+	// as the claim manager once: its entry stays in the managedFields.
+	claimed map[string]bool
 	wasAdm  map[string]bool
 	grace   map[string]*gate.Grace
 }
@@ -108,6 +111,7 @@ func newWorld(t *testing.T, unitName, activeDC string) *world {
 		podLag:  map[string]int{},
 		pods:    map[string]int32{},
 		pending: map[string]int{},
+		claimed: map[string]bool{},
 		wasAdm:  map[string]bool{},
 		grace:   map[string]*gate.Grace{},
 	}
@@ -388,6 +392,20 @@ func (w *world) siteFeedback(h *herdRef, dc string, st siteState, pods int32) {
 	}
 	if dep, ok := deploymentFromManifestWork(mw); ok {
 		vals = append(vals, s(feedbackSpokeRevision, dep.Labels[api.RevisionLabel]))
+		// What the work agent reads of the live Deployment for the ownership move: its
+		// instance, its count (the played agent applies the count the hub rendered, as
+		// the rest of this world does), and the claim manager's entry once the work
+		// is applied by it.
+		if dep.Spec.Replicas != nil {
+			vals = append(vals, i(feedbackSpecReplicas, int64(*dep.Spec.Replicas)))
+		}
+		vals = append(vals, s(feedbackUID, "uid-"+h.key.Name+"-"+dc))
+		if usesClaimManager(mw) {
+			w.claimed[h.k(dc)] = true
+		}
+		if w.claimed[h.k(dc)] {
+			vals = append(vals, s(feedbackReplicasClaim, "Apply"))
+		}
 	}
 	if st.admission != "" {
 		vals = append(vals, s(feedbackAdmission, st.admission), s(feedbackHeartbeat, st.beat.UTC().Format(time.RFC3339)))

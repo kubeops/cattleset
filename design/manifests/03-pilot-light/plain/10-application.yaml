@@ -100,6 +100,7 @@ spec:
   topology:
     mode: ActivePassive
     standbyReplicas: 0          # no pods in the standby DC until it is promoted
+    standbyCanary: true         # a new template runs as one closed pod in the standby before the serving DC takes it
   admission:
     minReadyReplicas: 3
   syncResources:

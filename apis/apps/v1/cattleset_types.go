@@ -275,6 +275,22 @@ type CattleTopology struct {
 	// cutover only). 0 is a cold standby (RTO includes pod start).
 	// +optional
 	StandbyReplicas *int32 `json:"standbyReplicas,omitempty"`
+
+	// StandbyCanary makes a pilot-light standby (standbyReplicas 0) prove a new
+	// pod template before the serving site takes it. A 0-replica site converges
+	// trivially, so without it a bad image reaches the serving DC first. With it,
+	// the standby runs one replica of the new template, held unadmitted, until
+	// that pod is available; the serving site then takes the template and the
+	// standby returns to 0. A bad image stops at the standby (Progressing reports
+	// ProgressDeadlineExceeded) and the serving site is never touched.
+	//
+	// Opt-in because it starts a pod in the standby DC: an application that
+	// cannot become ready without its database (the standby's database Service
+	// has no endpoints) would stall every rollout. Its readiness probe must not
+	// depend on the database. It has no effect unless the standby count is 0, the
+	// herd is ActivePassive, and the rollout order is not Parallel.
+	// +optional
+	StandbyCanary bool `json:"standbyCanary,omitempty"`
 }
 
 type CattleShare struct {
@@ -653,6 +669,14 @@ type CattleSiteStatus struct {
 	Updated int32 `json:"updated"`
 	// +optional
 	Revision string `json:"revision,omitempty"`
+	// ProvenRevision is the last template revision this site ran with at least
+	// one available pod and no pod of an older revision. It is kept only while
+	// topology.standbyCanary is set, and is what lets a canary survive a
+	// controller restart or a leader change: the standby goes back to zero
+	// replicas only after this is recorded, and a revision any site has proven is
+	// never canaried again (a rollback to the serving revision is not held up).
+	// +optional
+	ProvenRevision string `json:"provenRevision,omitempty"`
 	// Admitted is true while the site's Service selects endpoints.
 	// +optional
 	Admitted bool `json:"admitted,omitempty"`

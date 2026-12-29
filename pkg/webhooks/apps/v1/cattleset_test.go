@@ -776,6 +776,21 @@ func TestWarnings(t *testing.T) {
 		t.Errorf("the default ServiceAccount exists everywhere: %v", w)
 	}
 
+	// standbyCanary only means something for a pilot light.
+	cs = herd(api.CattleModeActivePassive)
+	cs.Spec.Topology.StandbyCanary, cs.Spec.Topology.StandbyReplicas = true, ptr.To[int32](0)
+	if w := WarnCattleSet(cs, resolvedRefs{pp: policyWithGroup("orders-app", "dc-a", "dc-b"), group: dbGroup()}, false); has(w, "standbyCanary") {
+		t.Errorf("a pilot light with the canary must not warn: %v", w)
+	}
+	cs.Spec.Topology.StandbyReplicas = ptr.To[int32](2)
+	if w := WarnCattleSet(cs, resolvedRefs{pp: policyWithGroup("orders-app", "dc-a", "dc-b"), group: dbGroup()}, false); !has(w, "standbyReplicas is 0") {
+		t.Errorf("a canary on a warm standby must warn: %v", w)
+	}
+	cs.Spec.Topology.Mode = api.CattleModeActiveActive
+	if w := WarnCattleSet(cs, resolvedRefs{pp: policyWithGroup("orders-app", "dc-a", "dc-b"), group: dbGroup()}, false); !has(w, "ActivePassive only") {
+		t.Errorf("a canary on ActiveActive must warn: %v", w)
+	}
+
 	// A non-distributed herd on an Arbiter hub.
 	if w := WarnCattleSet(baseCattleSet(), resolvedRefs{}, true); !has(w, "Arbiter") {
 		t.Errorf("a non-distributed herd on an Arbiter hub must warn: %v", w)

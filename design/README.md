@@ -79,12 +79,12 @@ Each has a regression test; the evidence is in the report that accompanies the c
 3. **Adoption re-armed on every `ready < desired`** and snapped the incumbent to full replicas during scale-ups and DC returns when the hub controller sat on a Member. Fixed with a sticky `AdoptionComplete` condition.
 4. **Active-active surge was dropped as soon as the returning DC's health Lease was fresh.** Fixed: held until the returning site serves at its base share.
 5. **k8gb Gslb with an HTTPRoute** rendered an embedded `ingress` block that makes k8gb create an Ingress. Fixed: `spec.resourceRef` to the HTTPRoute.
+6. **A pilot-light standby gave no canary protection in a rollout** (0 replicas converges trivially). Fixed, opt-in: `topology.standbyCanary` runs one closed replica of the new template in the standby and records `status.sites[].provenRevision` before the serving site takes it. Real OCM v1.4.0 and the real reconciler: success, a bad image stopping at the standby with `ProgressDeadlineExceeded` and recovering, a failover during the canary.
+7. **Deployments created by the previous controller lost their count at the first template change** (an SSA-created Deployment with `ignoreFields` on replicas is owned by the work agent's apply entry alone, which the next payload without the field releases; the API then defaults it to 1; observed 4 to 1 on v1.4.0). Fixed: a one-time ownership move for a live, autoscaled site, through a second server-side-apply manager (`work-agent-cattleset-claim`) that applies the live count and owns `spec.replicas` only. State is on the ManifestWork (`replicas-owner-uid`, `replicas-claim-since`), so a restart resumes it.
 
 ## Limits not fixed
 
-- A pilot-light standby (0 replicas) gives no canary protection in a rollout: use `standbyReplicas: 1`.
 - CattleSet renders the legacy k8gb group `k8gb.absa.oss/v1beta1`. The k8gb chart serves it and the newer `k8gb.io`.
-- Deployments created by an older controller through the old server-side-apply path can still lose their count on a rollout until an HPA has written the scale once.
 - Two herds sharing a synced object: the `herd` label shows the last writer.
 
 ## Using the manifests

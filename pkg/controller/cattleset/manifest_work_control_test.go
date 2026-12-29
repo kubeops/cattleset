@@ -90,7 +90,7 @@ func TestBuildManifestWorkGatedService(t *testing.T) {
 	}
 	objs := []client.Object{dep, svc}
 
-	mw, err := buildManifestWork(cs, site, objs, true, true)
+	mw, err := buildManifestWork(cs, site, objs, true, replicasIgnore)
 	if err != nil {
 		t.Fatalf("buildManifestWork: %v", err)
 	}

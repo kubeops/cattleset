@@ -85,7 +85,7 @@ func ocmHerd(name string) *api.CattleSet {
 }
 
 // ocmApply renders and applies one site's ManifestWork the way the controller does.
-func ocmApply(t *testing.T, c client.Client, cs *api.CattleSet, replicas int32, live bool) {
+func ocmApply(t *testing.T, c client.Client, cs *api.CattleSet, replicas int32, phase replicasPhase) {
 	t.Helper()
 	site := SiteDesired{ClusterName: ocmCluster, Replicas: replicas}
 	dep, err := renderSiteDeployment(cs, site)
@@ -96,7 +96,7 @@ func ocmApply(t *testing.T, c client.Client, cs *api.CattleSet, replicas int32, 
 	if hpa := renderHPA(cs, site); hpa != nil {
 		objs = append(objs, hpa)
 	}
-	mw, err := buildManifestWork(cs, site, objs, false, live)
+	mw, err := buildManifestWork(cs, site, objs, false, phase)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,11 +169,11 @@ func TestOCMPilotLightPromotionScalesUp(t *testing.T) {
 	cs := ocmHerd("pilot")
 	defer ocmClean(c, cs)
 
-	ocmApply(t, c, cs, 0, false)
+	ocmApply(t, c, cs, 0, replicasPlain)
 	ocmWaitReplicas(t, c, cs, siteRevision(cs, ocmCluster), 0, "pilot light")
 
 	// Promotion: the site has no pods, so the work carries the count and no ignore rule.
-	ocmApply(t, c, cs, 6, false)
+	ocmApply(t, c, cs, 6, replicasPlain)
 	ocmWaitReplicas(t, c, cs, siteRevision(cs, ocmCluster), 6, "promoted")
 	time.Sleep(20 * time.Second)
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{}
@@ -187,10 +187,10 @@ func TestOCMPilotLightPromotionScalesUp(t *testing.T) {
 	}
 
 	// With pods, the autoscaler owns replicas: a scale by the HPA survives a template change.
-	ocmApply(t, c, cs, 6, true)
+	ocmApply(t, c, cs, 6, replicasIgnore)
 	ocmScale(t, c, cs, 9)
 	ocmRev(cs, "2")
-	ocmApply(t, c, cs, 6, true)
+	ocmApply(t, c, cs, 6, replicasIgnore)
 	ocmWaitReplicas(t, c, cs, siteRevision(cs, ocmCluster), 9, "template change after the autoscaler scaled to 9")
 }
 
@@ -201,10 +201,10 @@ func TestOCMRolloutKeepsTheCountOfAFreshSite(t *testing.T) {
 	cs := ocmHerd("fresh")
 	defer ocmClean(c, cs)
 
-	ocmApply(t, c, cs, 4, false)
+	ocmApply(t, c, cs, 4, replicasPlain)
 	ocmWaitReplicas(t, c, cs, siteRevision(cs, ocmCluster), 4, "created")
-	ocmApply(t, c, cs, 4, true) // pods exist: the ignore rule starts
+	ocmApply(t, c, cs, 4, replicasIgnore) // pods exist: the ignore rule starts
 	ocmRev(cs, "2")
-	ocmApply(t, c, cs, 4, true)
+	ocmApply(t, c, cs, 4, replicasIgnore)
 	ocmWaitReplicas(t, c, cs, siteRevision(cs, ocmCluster), 4, "rolled to revision 2")
 }

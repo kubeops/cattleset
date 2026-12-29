@@ -312,6 +312,12 @@ type siteState struct {
 	// pods is status.replicas of the site's Deployment, reported as the "replicas"
 	// feedback value. Left zero, the feedback value is not sent.
 	pods int32
+	// uid, spec and claimed are what the work agent reads of the live Deployment for
+	// the replicas ownership move: its instance, its spec.replicas (nil: not
+	// reported) and whether the claim manager's entry exists.
+	uid     string
+	spec    *int32
+	claimed bool
 }
 
 // siteUp sets a site's ManifestWork status as the OCM work agent would after the
@@ -332,6 +338,15 @@ func (h *harness) siteUp(cluster string, st siteState) {
 	vals := []apiworkv1.FeedbackValue{i(feedbackReady, int64(st.available)), i(feedbackUpdated, int64(st.available)), i(feedbackAvailable, int64(st.available))}
 	if st.pods > 0 {
 		vals = append(vals, i(feedbackReplicas, int64(st.pods)))
+	}
+	if st.uid != "" {
+		vals = append(vals, s(feedbackUID, st.uid))
+	}
+	if st.spec != nil {
+		vals = append(vals, i(feedbackSpecReplicas, int64(*st.spec)))
+	}
+	if st.claimed {
+		vals = append(vals, s(feedbackReplicasClaim, "Apply"))
 	}
 	if st.admission != "" {
 		vals = append(vals, s(feedbackAdmission, st.admission), s(feedbackHeartbeat, st.beat.UTC().Format(time.RFC3339)))

@@ -77,6 +77,21 @@ const (
 	// term, and a pod carrying it would be selected by an unadmitted Service.
 	ServingLabel = GroupName + "/serving"
 
+	// ReplicasClaimManager is the server-side-apply field manager the work agent
+	// applies a site's Deployment with for the one pass that moves ownership of
+	// spec.replicas to it (see replicas_claim.go). OCM requires the prefix
+	// "work-agent".
+	ReplicasClaimManager = "work-agent-cattleset-claim"
+	// ReplicasOwnerAnnotation is set on a site's ManifestWork to the UID of the
+	// spoke Deployment whose spec.replicas is owned by a manager that survives an
+	// apply without the field, or to ReplicasOwnerUnverified when the claim could
+	// not be confirmed in time. ReplicasClaimSinceAnnotation is when the claim
+	// started (RFC3339). Both live on the hub object, so a controller restart or
+	// a leader change resumes where the last one stopped.
+	ReplicasOwnerAnnotation      = GroupName + "/replicas-owner-uid"
+	ReplicasClaimSinceAnnotation = GroupName + "/replicas-claim-since"
+	ReplicasOwnerUnverified      = "unverified"
+
 	// CleanupFinalizer removes a CattleSet's ManifestWorks on delete.
 	CleanupFinalizer = GroupName + "/cattleset-cleanup"
 
@@ -183,6 +198,12 @@ func (cs *CattleSet) Mode() CattleMode {
 		return CattleModeAuto
 	}
 	return cs.Spec.Topology.Mode
+}
+
+// StandbyCanaryEnabled reports whether a pilot-light standby proves a new template
+// with one replica before the serving site takes it (topology.standbyCanary).
+func (cs *CattleSet) StandbyCanaryEnabled() bool {
+	return cs.Spec.Topology != nil && cs.Spec.Topology.StandbyCanary
 }
 
 // Defaults for CattleAdmission, the values the design fixes.

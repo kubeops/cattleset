@@ -160,6 +160,7 @@ spec:
   topology:
     mode: ActivePassive
     standbyReplicas: 0          # no pods in the standby DC until it is promoted
+    standbyCanary: true         # a new template runs as one closed pod in the standby before the serving DC takes it
   admission:
     minReadyReplicas: 3
   syncResources:
@@ -295,6 +296,7 @@ spec:
   topology:
     mode: ActivePassive
     standbyReplicas: 0          # no pods in the standby DC until it is promoted
+    standbyCanary: true         # a new template runs as one closed pod in the standby before the serving DC takes it
   autoscaling:                  # one HorizontalPodAutoscaler per site; its floor follows the posture
     maxReplicas: 20
   admission:
@@ -355,9 +357,16 @@ other direction, and takes the same start-up time. There is no cheaper way back.
 
 ## Limits
 
-- **Rollouts do not use the standby as a canary.** A 0-replica site converges trivially, so a bad image meets
-  the serving DC first. If you need canary protection, use `standbyReplicas: 1`. This is a known limit, not changed:
-  starting a pod in the standby DC can stall a rollout of an application that cannot start without the database.
+- **The standby canary is opt-in.** Without `topology.standbyCanary` a 0-replica site converges trivially, so a bad
+  image meets the serving DC first. With it (set in both manifests above) a new template runs as one replica in
+  the standby, behind a `Closed` gate and with no HPA or PDB, and the serving site takes it only after that pod is
+  available. The proof is written to `status.sites[].provenRevision` before the pod is taken down, so a restart or a
+  leader change decides the same. It is opt-in because an application that cannot become ready without its database
+  (which the standby does not have) would stall every rollout at the standby with `ProgressDeadlineExceeded`. The
+  proof is cluster-wide per revision: a rollback to a revision some site already proved is not canaried again. A
+  failover or switchover during the canary makes the site the serving one, so the count and gate of the posture apply
+  at once and the site then runs whatever template it carries. A DC that has been down for more than five minutes and
+  a site with no ManifestWork yet get no canary.
 - Image pulls: the standby has never run the image unless a rollout put it there. Pre-pull or mirror the image
   to the standby DC's registry; the controller cannot do it.
 - A `minReadyReplicas` of 0 (the default) means a promoted pilot-light site is admitted with no pods. Set it.

@@ -78,7 +78,7 @@ func TestManifestWorkIgnoresReplicasWithAnHPA(t *testing.T) {
 	site := SiteDesired{ClusterName: "spoke-1", Replicas: 3}
 	dep, _ := renderSiteDeployment(cs, site)
 
-	with, err := buildManifestWork(cs, site, []client.Object{dep, renderHPA(cs, site)}, false, true)
+	with, err := buildManifestWork(cs, site, []client.Object{dep, renderHPA(cs, site)}, false, replicasIgnore)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestManifestWorkIgnoresReplicasWithAnHPA(t *testing.T) {
 		t.Fatalf("the Deployment does not ignore replicas: %+v", with.Spec.ManifestConfigs)
 	}
 
-	without, _ := buildManifestWork(cs, site, []client.Object{dep}, false, true)
+	without, _ := buildManifestWork(cs, site, []client.Object{dep}, false, replicasIgnore)
 	for _, c := range without.Spec.ManifestConfigs {
 		if c.UpdateStrategy != nil {
 			t.Errorf("replicas are ignored although there is no HPA: %+v", c.UpdateStrategy)
