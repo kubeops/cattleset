@@ -297,13 +297,6 @@ func (w *world) plannedMove(h *herdRef, from, to string, tc apCase) {
 	}
 }
 
-func (w *world) ensure(cond bool, format string, args ...any) {
-	w.t.Helper()
-	if !cond {
-		w.t.Errorf(format, args...)
-	}
-}
-
 var _ = fmt.Sprint
 
 // aaCase is one active-active architecture.

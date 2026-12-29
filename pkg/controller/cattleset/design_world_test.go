@@ -27,7 +27,6 @@ import (
 	"kubeops.dev/cattleset/pkg/controller/gate"
 	petsetapi "kubeops.dev/petset/apis/apps/v1"
 
-	apps "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -445,7 +444,7 @@ func (w *world) start() {
 
 func (w *world) serving(h *herdRef) []string {
 	cs := w.cs(h)
-	var out []string
+	out := make([]string, 0, len(cs.Status.ServingDCs))
 	out = append(out, cs.Status.ServingDCs...)
 	sort.Strings(out)
 	return out
@@ -560,9 +559,4 @@ func (w *world) member(h *herdRef) *petsetapi.FailoverGroupMember {
 		}
 	}
 	return nil
-}
-
-func (w *world) deployment(h *herdRef, dc string) *apps.Deployment {
-	dep, _ := deploymentFromManifestWork(w.mw(h, dc))
-	return dep
 }

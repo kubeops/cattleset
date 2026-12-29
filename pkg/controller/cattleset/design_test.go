@@ -183,30 +183,12 @@ var (
 	}
 )
 
-// dataTierGroups are the FailoverGroups of a unit that no CattleSet's group is.
-func (u *designUnit) dataTierGroups() []string {
-	app := map[string]bool{}
-	for _, p := range u.policies {
-		if g := groupNameFor(p); g != "" {
-			app[g] = true
-		}
-	}
-	var out []string
-	for _, g := range u.groups {
-		if !app[g.Name] {
-			out = append(out, g.Name)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
 // hubObjects are the objects of a unit as the hub's API server would hold them,
 // with every CattleSet defaulted by the webhook. The data tiers report their members
 // and sit on activeDC (empty: no report yet).
 func (u *designUnit) hubObjects(t *testing.T, activeDC string) []client.Object {
 	t.Helper()
-	var objs []client.Object
+	objs := make([]client.Object, 0, len(u.groups)+len(u.policies)+len(u.others)+len(u.herds))
 	fixtures := designTiers[u.name]
 	for _, g := range u.groups {
 		g = g.DeepCopy()
