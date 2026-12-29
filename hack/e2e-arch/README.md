@@ -1,0 +1,49 @@
+# hack/e2e-arch
+
+The reference architectures of `design/` (01 to 08) as e2e cases, on kind clusters with real OCM, the hub controller
+with its webhook, and the gate agents, built from the checkout. TEST.md has the usage and the host requirements; this
+file is for whoever changes a case.
+
+```
+hack/e2e-arch.sh list | check | versions | clean
+hack/e2e-arch.sh <name|number>... | all
+```
+
+## Layout
+
+| File | Role |
+|---|---|
+| `../e2e-arch.sh` | the entry point: runs a case in its own process, tees `run.log`, dumps and cleans up |
+| `cases.txt` | the registry: `name \| design document \| platform \| job timeout in minutes \| title`; the workflow's matrix is built from it |
+| `versions.sh` | every pinned tool, chart and image version, with sha256 sums |
+| `install-tools.sh` | installs the pinned kind, kubectl and helm; prints the directory |
+| `lib.sh` | settings, time bounds (each with its justification), assertions, diagnostics, readers of a herd's state |
+| `platform.sh` | the layers: `base_up`, `istio_up`, `slice_up`, `k8gb_up`, `deploy_design`, `lab_down` |
+| `scenarios.sh` | the shared lifecycle: `ap_steady`, `ap_planned`, `ap_kill`, `ap_restore`, `ap_lifecycle` |
+| `case-<name>.sh` | one architecture: its variables, and `case_run` (and `case_up` when it needs its own platform) |
+
+The lab layer is `hack/mesh-lab` and `hack/traffic-lab`; they take their names, subnet, image tags and chart versions
+from the environment, which `lib.sh` sets, so a run never shares a cluster, a network or an image with another lab. Every
+cluster, container and network of a run starts with `cattleset-e2e`, and `hack/e2e-arch.sh clean` removes only those.
+
+## Adding an architecture (09)
+
+1. A line in `cases.txt`. The design document is found by its number (`design/09-*.md`).
+2. The same name in the `options:` list of `.github/workflows/e2e-arch.yml`, in the registry's order.
+   `hack/e2e-arch.sh check` fails until the registry, the case files, the documents and the workflow agree.
+3. `case-<name>.sh`. Set `CASE_PLAYED` and `CASE_NOT_COVERED` (they go into the job summary), `AP_ACTIVE` and
+   `AP_STANDBY` (the replica counts of the manifests), and define `case_run`. Most cases deploy the design's manifests with
+   `deploy_design NN-dir [files]`, point the readers at the herd with `use_herd NS NAME [DB APP]`, and call
+   `ap_lifecycle` for the shared steady state, planned switchover, loss of dc-a, restart and failback; add what is
+   specific to the architecture before and after. Override `clients_start`, `client_files` and `client_rule` when the
+   clients are not a pod per Member calling its own Service (the Istio, KubeSlice and k8gb cases do). A platform of its
+   own (a new `platform` value in the registry) needs a branch in `default_up` in `hack/e2e-arch.sh` or a `case_up`.
+
+## Rules the assertions follow
+
+* An assertion that waits (`eventually`) names the mechanism its bound covers, in `lib.sh`; a check that something does
+  *not* happen (`holds`, a sampler, a request log) runs for a window that is longer than the mechanism that would
+  break it.
+* A client that can only be shown "the closed site did not answer" is not asked to be served (`client_rule` `deny`).
+* Nothing played is claimed as real: `CASE_PLAYED` says what is played, and the summary prints it.
+* A case that finds a bug in the product fails; do not widen a bound or skip a client to get it green.

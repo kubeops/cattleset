@@ -100,6 +100,32 @@ Each has a regression test; the evidence is in the report that accompanies the c
 
 - Two herds sharing a synced object: the `herd` label shows the last writer.
 
+## Running them on kind
+
+Each architecture above runs as a case of one e2e entry point, `hack/e2e-arch.sh`, on real kind clusters with real OCM,
+the hub controller with its webhook, and the gate agents built from the checkout, and with the manifests of this
+directory deployed from `manifests/` (only the image, the downward-API `NODE_NAME` and the resource requests are
+substituted, so ten pods fit a 4 vCPU runner). A case fails when the design is violated: who serves in steady state, a
+closed site that gets a request, a planned switchover, the loss of a Member, the failback, and what is specific to the
+architecture (the replica counts of 2 and 3, the surge of 4, the DestinationRule of 6, the KubeSlice export selector
+of 7, the DNS answer of 8).
+
+```
+hack/e2e-arch.sh list                 # the cases, the document each one runs, the platform it needs
+hack/e2e-arch.sh warm-standby         # one case (a name or a number: 2)
+hack/e2e-arch.sh hot-standby istio    # several, one after the other
+hack/e2e-arch.sh all                  # every case, one at a time, each in its own cluster set; the exit code says if any failed
+```
+
+In GitHub it is the workflow `e2e-arch` (Actions, Run workflow): pick one architecture or `all`, which runs one job per
+architecture. The workflow is started by hand only; it is not part of `ci.yml`.
+
+The table says what each case plays and does not run. `dr-controlplane` and the database operator are played by
+`hack/mesh-lab/drc.sh` (the Leases, the scope markers and the order of a move) and by a plain PostgreSQL pod per Member
+that is promoted by relabeling it, so a case proves the herd's behavior against the documented dr-controlplane
+contract, not dr-controlplane. Every case says so in its job summary. TEST.md has the details, the host requirements and
+how to add the next architecture (a line in `hack/e2e-arch/cases.txt`, a workflow option and a case file).
+
 ## Using the manifests
 
 Each directory under `manifests/` is one deployment; the data-tier FailoverGroup is KubeDB's and dr-controlplane's to create (it is there so `dependsOn` resolves).

@@ -1,0 +1,12 @@
+# The cases of hack/e2e-arch.sh, one per line: name | design document | platform | job timeout in minutes | title.
+# This file is the only list: the workflow's matrix is built from it (hack/e2e-arch.sh list --json), and
+# hack/e2e-arch.sh check fails when the workflow's choice list, this file and hack/e2e-arch/case-NAME.sh disagree.
+# platform: base (OCM and the hub controller), istio, slice (KubeSlice on Calico), k8gb (Envoy Gateway, k8gb, DNS).
+hot-standby   | 01 | base  | 60  | Active-passive, hot standby
+warm-standby  | 02 | base  | 60  | Active-passive, warm standby
+pilot-light   | 03 | base  | 90  | Active-passive, pilot light (plain and autoscaled)
+active-active | 04 | base  | 60  | Active-active (stateless and over a leaderless database)
+mutual-dr     | 05 | base  | 75  | Mutual DR, two applications
+istio         | 06 | istio | 90  | Active-passive over an Istio multicluster mesh
+kubeslice     | 07 | slice | 120 | Active-passive over a KubeSlice slice
+k8gb-gslb     | 08 | k8gb  | 90  | Active-passive with k8gb GSLB and the Gateway API

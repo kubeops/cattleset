@@ -37,6 +37,38 @@ These need a real cluster, and are listed in `DESIGN.md` section 14: the databas
 
 CI runs phase A on every pull request and on master (`.github/workflows/e2e-kind.yml`, a workflow of its own so `ci.yml` keeps its job list in parity with petset). The script deletes its kind cluster on exit; `KEEP=1` keeps it for inspection.
 
+## The reference architectures on real clusters
+
+`hack/e2e-arch.sh` runs each architecture of `design/` (01 to 08) as an e2e case, on kind clusters with real OCM v1.4.0, the hub controller and its webhook, and the gate agents, built from the checkout and deployed from `deploy/`; the architecture's own manifests from `design/manifests` are applied to the hub, and the case fails on a violation of what the design document says. It reuses `hack/mesh-lab` (the clusters, OCM, MetalLB, the lab application, the played dr-controlplane `drc.sh`, Istio and KubeSlice), `hack/traffic-lab` (Envoy Gateway, k8gb, bind). `hack/e2e-kind.sh` and `e2e-kind.yml` (the per-PR phase A job) are unchanged.
+
+```
+hack/e2e-arch.sh list [--json]     # name, document, platform, job timeout, title
+hack/e2e-arch.sh <name|number>...  # one or several cases, one at a time
+hack/e2e-arch.sh all               # every case; a failure does not stop the next one; a table of results at the end
+hack/e2e-arch.sh check             # the registry, the case files, the documents and the workflow's choice list agree
+hack/e2e-arch.sh versions          # the pinned tool, chart and image versions
+hack/e2e-arch.sh clean             # delete this entry point's clusters, containers and network (names start cattleset-e2e-)
+```
+
+| Case | Document | Platform | What is asserted beyond steady state, planned switchover, loss of a Member and failback |
+|---|---|---|---|
+| `hot-standby` | 01 | base | the standby runs its full 6 pods closed; the Gslb follows the holder |
+| `warm-standby` | 02 | base | 6 and 2 replicas, the HPA floors, promotion to 6, `minReadyReplicas` before the handoff, settling back to 2 |
+| `pilot-light` | 03 | base | 6 and 0 replicas (plain, then autoscaled with floors 6 and -1), a cold start, the handoff waits for 3 pods |
+| `active-active` | 04 | base | both sites open, the survivor surges (3 to 6, stateless, and 3 to 5, leaderless), the surge is held until the returning Member serves, `NoInstanceHere` closes a Member whose instance is gone |
+| `mutual-dr` | 05 | base | two applications over two databases (6 and 3, 4 and 2), the loss of dc-a leaves ledger-api untouched and dc-b carries 10 pods |
+| `istio` | 06 | Istio 1.32 multi-primary | the DestinationRule CattleSet renders and its outlier detection in the callers' sidecars, mesh callers and ingress callers, a standby pod cannot write to the database |
+| `kubeslice` | 07 | KubeSlice 1.5 on Calico | the ServiceExport selects the serving label, the ServiceImport lists only the open site, the control that selects the application label alone leaks the closed site |
+| `k8gb-gslb` | 08 | Envoy Gateway and k8gb v1.1 | the name resolves to the open site's Gateway only, the closed Gateway answers 503, k8gb creates no Ingress |
+
+What is played, per case (it is in each job summary too): dr-controlplane (the Leases `primary-dc-<group>` and `dc-health-<dc>`, the scope markers, the FailoverGroup statuses, the order of a planned move: quiesce, database Lease, the herd asked with `switchover-to`, `handoffTo`, promotion, application Lease) and the database operator (a plain PostgreSQL pod per Member that is promoted by relabeling; there is no replication). The failure detector is a fixed wait. So a case shows that the herd follows the documented dr-controlplane contract; it does not run dr-controlplane or a real database failover. HPA floors are asserted on the rendered objects and, where an autoscaler is applied, on the Member's HorizontalPodAutoscaler; there is no metrics-server, so a case never asserts a live scale-down.
+
+Time-sensitive assertions wait with a bound and a justification in `hack/e2e-arch/lib.sh` (the 45 s health Lease duration, the OCM work agent's leader election after a restart, a pod pull on a shared runner, a DNS TTL and a cache); they are generous on purpose and `E2E_TIME_FACTOR=2` doubles them. They are bounds on "it happens", not the measured numbers of the design documents.
+
+Host requirements: Linux x86_64 with docker. A standard GitHub runner (4 vCPUs, 16 GB, a 14 GB SSD with about 30 GB free on `/`) is the size the bounds are chosen for. The preflight refuses to start below 2 CPUs, 5 GB of available memory, 8 GB of free disk for docker, `fs.inotify.max_user_watches` of 65536 or `fs.inotify.max_user_instances` of 128, and says when the memory is under 8 GB (the Istio and KubeSlice cases may be OOM-killed). With `max_user_instances` of 512 or more it uses three clusters (hub, dc-a, dc-b); with fewer, two (the hub and its controller run on dc-b, so the loss is always of dc-a). `hack/e2e-arch/install-tools.sh` installs the pinned kind, kubectl and helm into `~/.cache/cattleset-e2e/bin` (sha256 checked; the script puts it first in `PATH`). The pins are in `hack/e2e-arch/versions.sh`; the lab downloads of clusteradm, istioctl and MetalLB are checked against sha256 sums in `hack/mesh-lab/lib.sh`. `KEEP=1` keeps the clusters, `REUSE=1` reuses a kept set, `E2E_SKIP_BUILD=1` reuses the images, `E2E_OUT` is where the logs go (`$E2E_OUT/<case>/run.log`, `assertions.txt`, `summary.md`, request logs and, on a failure, `dump/` with every cluster's objects, events and logs).
+
+The workflow `.github/workflows/e2e-arch.yml` (`workflow_dispatch`, a `choice` of `all` and the case names) runs the same script, one job per case with `fail-fast: false`, uploads `$E2E_OUT` when a job fails or is cancelled, and always deletes the clusters. It sets the inotify limits on the runner, frees disk, and installs the pinned tools. It has not been run on GitHub yet; every case has been run through the entry point on a workstation only. To add an architecture (09 anycast BGP is being written): a line in `hack/e2e-arch/cases.txt`, an `options:` entry of the workflow in the same order (`hack/e2e-arch.sh check` and the workflow's plan job fail until they agree), and `hack/e2e-arch/case-<name>.sh`, which defines `case_run` (and `case_up` when the platform is not one of the registry's).
+
 ## The three-cluster e2e matrix
 
 Two Member clusters plus the Arbiter hub, OCM, dr-controlplane (hub controller and per-DC agents), and a DC-DR Postgres. To run once the harness is up:
