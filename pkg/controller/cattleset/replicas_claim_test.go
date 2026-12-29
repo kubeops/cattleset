@@ -37,10 +37,7 @@ import (
 // is not to own, so a field a new Kubernetes release adds cannot become co-owned
 // by it (a removal of that field by a later template change would then be blocked).
 func TestClaimIgnoresEveryOtherField(t *testing.T) {
-	var ignored []string
-	for _, p := range claimIgnorePaths {
-		ignored = append(ignored, p)
-	}
+	ignored := append([]string(nil), claimIgnorePaths...)
 	spec := reflect.TypeOf(apps.DeploymentSpec{})
 	var want []string
 	for i := 0; i < spec.NumField(); i++ {
