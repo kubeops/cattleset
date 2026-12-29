@@ -383,8 +383,10 @@ func (w *world) siteFeedback(h *herdRef, dc string, st siteState, pods int32) {
 	s := func(n, v string) apiworkv1.FeedbackValue {
 		return apiworkv1.FeedbackValue{Name: n, Value: apiworkv1.FieldValue{Type: apiworkv1.String, String: ptr.To(v)}}
 	}
-	vals := []apiworkv1.FeedbackValue{i(feedbackReady, int64(pods)), i(feedbackUpdated, int64(pods)), i(feedbackAvailable, int64(pods)),
-		i(feedbackReplicas, int64(pods)), i(feedbackGeneration, 1), i(feedbackObservedGeneration, 1)}
+	vals := []apiworkv1.FeedbackValue{
+		i(feedbackReady, int64(pods)), i(feedbackUpdated, int64(pods)), i(feedbackAvailable, int64(pods)),
+		i(feedbackReplicas, int64(pods)), i(feedbackGeneration, 1), i(feedbackObservedGeneration, 1),
+	}
 	if dep, ok := deploymentFromManifestWork(mw); ok {
 		vals = append(vals, s(feedbackSpokeRevision, dep.Labels[api.RevisionLabel]))
 	}

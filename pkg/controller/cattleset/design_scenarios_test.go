@@ -58,18 +58,26 @@ type apCase struct {
 }
 
 var apCases = []apCase{
-	{unit: "01-hot-standby",
+	{
+		unit:   "01-hot-standby",
 		steady: map[string]int32{"dc-a": 6, "dc-b": 6}, promoted: map[string]int32{"dc-a": 6, "dc-b": 6}, settled: map[string]int32{"dc-a": 6, "dc-b": 6},
-		steadyFloors: map[string]int32{"dc-a": -1, "dc-b": -1}, settledFloors: map[string]int32{"dc-a": -1, "dc-b": -1}},
-	{unit: "02-warm-standby", podLag: 2,
+		steadyFloors: map[string]int32{"dc-a": -1, "dc-b": -1}, settledFloors: map[string]int32{"dc-a": -1, "dc-b": -1},
+	},
+	{
+		unit: "02-warm-standby", podLag: 2,
 		steady: map[string]int32{"dc-a": 6, "dc-b": 2}, promoted: map[string]int32{"dc-a": 6, "dc-b": 6}, settled: map[string]int32{"dc-a": 2, "dc-b": 6},
-		steadyFloors: map[string]int32{"dc-a": 6, "dc-b": 2}, settledFloors: map[string]int32{"dc-a": 2, "dc-b": 6}},
-	{unit: "03-pilot-light/plain", podLag: 3, cold: true,
+		steadyFloors: map[string]int32{"dc-a": 6, "dc-b": 2}, settledFloors: map[string]int32{"dc-a": 2, "dc-b": 6},
+	},
+	{
+		unit: "03-pilot-light/plain", podLag: 3, cold: true,
 		steady: map[string]int32{"dc-a": 6, "dc-b": 0}, promoted: map[string]int32{"dc-a": 6, "dc-b": 6}, settled: map[string]int32{"dc-a": 0, "dc-b": 6},
-		steadyFloors: map[string]int32{"dc-a": -1, "dc-b": -1}, settledFloors: map[string]int32{"dc-a": -1, "dc-b": -1}},
-	{unit: "03-pilot-light/autoscaled", podLag: 3, cold: true,
+		steadyFloors: map[string]int32{"dc-a": -1, "dc-b": -1}, settledFloors: map[string]int32{"dc-a": -1, "dc-b": -1},
+	},
+	{
+		unit: "03-pilot-light/autoscaled", podLag: 3, cold: true,
 		steady: map[string]int32{"dc-a": 6, "dc-b": 0}, promoted: map[string]int32{"dc-a": 6, "dc-b": 6}, settled: map[string]int32{"dc-a": 0, "dc-b": 6},
-		steadyFloors: map[string]int32{"dc-a": 6, "dc-b": -1}, settledFloors: map[string]int32{"dc-a": -1, "dc-b": 6}},
+		steadyFloors: map[string]int32{"dc-a": 6, "dc-b": -1}, settledFloors: map[string]int32{"dc-a": -1, "dc-b": 6},
+	},
 }
 
 // dumpTraffic writes the site's rendered Gslb and HTTPRoute into $DESIGN_DUMP_DIR, when
@@ -309,12 +317,16 @@ type aaCase struct {
 }
 
 var aaCases = []aaCase{
-	{unit: "04-active-active/stateless", gated: false,
+	{
+		unit: "04-active-active/stateless", gated: false,
 		steady: map[string]int32{"dc-a": 3, "dc-b": 3}, lost: map[string]int32{"dc-b": 6},
-		steadyFloors: map[string]int32{"dc-a": 3, "dc-b": 3}, lostFloors: map[string]int32{"dc-b": 6}},
-	{unit: "04-active-active/leaderless", gated: true,
+		steadyFloors: map[string]int32{"dc-a": 3, "dc-b": 3}, lostFloors: map[string]int32{"dc-b": 6},
+	},
+	{
+		unit: "04-active-active/leaderless", gated: true,
 		steady: map[string]int32{"dc-a": 3, "dc-b": 3}, lost: map[string]int32{"dc-b": 5},
-		steadyFloors: map[string]int32{"dc-a": -1, "dc-b": -1}, lostFloors: map[string]int32{"dc-b": -1}},
+		steadyFloors: map[string]int32{"dc-a": -1, "dc-b": -1}, lostFloors: map[string]int32{"dc-b": -1},
+	},
 }
 
 func TestDesignActiveActive(t *testing.T) {
