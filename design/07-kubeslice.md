@@ -30,6 +30,8 @@ flowchart LR
   hub -.-> B
 ```
 
+How this compares with the other ways of steering traffic: [networking.md](networking.md).
+
 ## When to use it
 
 - Callers in the standby Member (a second tier, a batch job) must keep working while their own Member's copy of

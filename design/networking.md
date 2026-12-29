@@ -19,7 +19,7 @@ Two different problems hide behind "failover traffic", and most mistakes come fr
 | [Istio multicluster](#3-istio-multicluster) | service to service (and the mesh's ingress gateways) | `Istio` | yes, real Istio |
 | [Anycast over BGP, MetalLB](#4-anycast-over-bgp-with-metallb) | north-south, by one address, in a network you run | `Anycast`, provider `MetalLB` | yes, real FRR router |
 | [Anycast over BGP, Cilium](#5-anycast-over-bgp-with-cilium) | the same | `Anycast`, provider `Cilium` | yes, real FRR router |
-| [KubeSlice](#6-kubeslice) | service to service, by an overlay | none | **pending**: not run here |
+| [KubeSlice](#6-kubeslice) | service to service, by an overlay | none | yes, real KubeSlice, on an earlier build |
 | [A load balancer you already run](#7-an-external-load-balancer-you-already-run) | north-south | `None` | **no**: only the rendered Service is tested |
 
 "Tested" means run on two kind clusters with real OCM and this branch's controller, with a request loop and the numbers
@@ -32,7 +32,7 @@ flowchart TD
   start([a client must reach the open site]) --> who{"where is the client?"}
   who -- "a pod in another cluster of the same platform" --> mesh{"do you run, or accept, a mesh?"}
   mesh -- "yes, Istio" --> istio["Istio multicluster<br/>type: Istio"]
-  mesh -- "a KubeSlice overlay" --> slice["KubeSlice<br/>design 07, pending"]
+  mesh -- "a KubeSlice overlay" --> slice["KubeSlice<br/>design 07"]
   mesh -- "no" --> nomesh["no cross-cluster path from CattleSet:<br/>call the north-south address instead"]
   who -- "outside the clusters" --> bgp{"do you control a router that<br/>speaks BGP to both sites?"}
   bgp -- "yes" --> cni{"which speaker?"}
@@ -204,17 +204,32 @@ Member 10 errors per client, gap 21.2 s; a frozen Member with a 9 s hold time: 1
 
 ## 6. KubeSlice
 
-**Problem solved.** Service to service across clusters by an overlay network, an alternative to a mesh for data tiers that
-are on a slice.
+**Problem solved.** Service to service across clusters by an overlay network, an alternative to a mesh.
 
-**What the documents here establish.** A stateless CattleSet does not use KubeSlice: the application reaches its database through the
-database's own Service in the same cluster, and a standby site's application has no database to talk to ([DESIGN.md](../DESIGN.md)
-section 2). The database's namespace is the one on the slice, and the slice would inject its sidecar into anything deployed there, so
-the application runs in its own namespace. `traffic.export` is removed and the webhook rejects it with a message that says so;
-`traffic.network` has no KubeSlice value on purpose. [06-istio.md](06-istio.md) mentions KubeSlice measurements of an earlier lab, which are not reproduced here.
+**When.** You already run a slice for application traffic and can accept that callers follow a switchover late.
 
-**Test status.** The KubeSlice architecture is being written by another change (design 07). No KubeSlice number appears on this page and
-none was produced by this work: **pending**.
+**When not.** Callers that must leave the closed site quickly. The database path: it never goes over the slice.
+
+**Platform team installs.** The KubeSlice controller, a worker in each Member, a slice over the application's namespace
+(not the database's), and the `ServiceExport`. CattleSet renders no KubeSlice object, and `traffic.network` has no
+KubeSlice value.
+
+**The export must select the `serving` label.** A `ServiceExport` selects pods, not the Service, so the gate does not
+reach it by itself:
+
+```yaml
+selector:
+  matchLabels:
+    app: orders-api
+    apps.k8s.appscode.com/serving: "true"
+```
+
+**On failover (measured, KubeSlice 1.5.0, [07-kubeslice.md](07-kubeslice.md), on a build without the standby canary
+and replica ownership changes).** With only the application label, 43% to 54% of round-robin requests went to the closed
+site. With the `serving` label the closed site is not exported, but the slice lags the gate: callers got their last answer
+from the closed site 21 s to over 78 s after a planned move. When a whole Member was lost, a caller that uses the first
+address never recovered in 170 s, and a round-robin caller had a longest gap of 54.9 s. With the database namespace on the
+slice, a standby pod wrote into the other Member's database.
 
 ## 7. An external load balancer you already run
 
