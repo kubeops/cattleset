@@ -38,13 +38,18 @@ CLUSTERS=(hub dc-a dc-b)
 [[ $HUBDC != hub ]] && CLUSTERS=(dc-a dc-b)
 DCS=(dc-a dc-b)
 NODE_IMAGE=${NODE_IMAGE:-kindest/node:v1.35.0}
-APP_IMAGE=orders-api:lab
-CS_IMAGE=cattleset:mesh
+# The image names can be overridden so that another lab (hack/e2e-arch) never shares them.
+APP_IMAGE=${APP_IMAGE:-orders-api:lab}
+CS_IMAGE=${CS_IMAGE:-cattleset:mesh}
 
-# Pinned versions (see the report for what was run).
+# Pinned versions (see the report for what was run), and the SHA-256 of what tools.sh
+# downloads for them: a download that does not match is refused, not trusted.
 OCM_VERSION=v1.4.0
 ISTIO_VERSION=1.32.2
 METALLB_VERSION=v0.16.2
+CLUSTERADM_SHA256=aa94241caf353a515a0778e0ce608b4c68ced9b3e7f6fb5fe23f48393926153b
+ISTIO_SHA256=a9aedb1cc3ba5fb70bad60cc18799711ef3d7f51ddd1ab4c89b7c15cc375ff11
+METALLB_SHA256=e5f7c268f114c446dc60aaad71b7cabf861f637743e033e354d7d48592807c6d
 
 kh() { kubectl --context "kind-$HUB" "$@"; }
 # k DC ARGS...: kubectl against the Member cluster DC (dc-a or dc-b).

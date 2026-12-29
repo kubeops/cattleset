@@ -29,8 +29,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
 EG_VERSION=${EG_VERSION:-v1.10.1}
 K8GB_VERSION=${K8GB_VERSION:-v1.1.0}
-BIND=cattleset-traffic-lab-bind
-BIND_IP=172.31.0.53
+BIND=${PFX}lab-bind
 BIND_IMAGE=internetsystemsconsortium/bind9:9.20
 ZONE_DIR=$LAB/bind
 mkdir -p "$ZONE_DIR" "$LAB/dl"
@@ -38,12 +37,21 @@ export HELM_CACHE_HOME=$LAB/helm-cache HELM_CONFIG_HOME=$LAB/helm-config HELM_DA
 
 [[ -f $LAB/dl/k8gb-$K8GB_VERSION.tgz ]] || helm pull k8gb --repo https://www.k8gb.io --version "$K8GB_VERSION" -d "$LAB/dl" >/dev/null
 CHART=$(ls "$LAB/dl"/k8gb-*.tgz | head -1)
+# K8GB_CHART_SHA256 (hack/e2e-arch sets it) refuses a chart that is not the pinned one
+if [[ -n ${K8GB_CHART_SHA256:-} ]] && ! echo "$K8GB_CHART_SHA256  $CHART" | sha256sum -c --status; then
+    echo "k8gb chart $CHART does not match the pinned SHA-256 $K8GB_CHART_SHA256" >&2
+    exit 1
+fi
 
 for dc in "${DCS[@]}"; do
     log "$dc: Envoy Gateway $EG_VERSION, the Gateway public-gw, the work agent's grant"
     helm --kube-context "kind-${PFX}$dc" upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version "$EG_VERSION" \
         -n envoy-gateway-system --create-namespace --wait --timeout 300s >/dev/null
-    k "$dc" apply -f - >/dev/null <<CFG
+    # PLATFORM_FILE (hack/e2e-arch sets it to design/manifests/08-k8gb-gslb/20-platform.yaml) replaces this copy
+    if [[ -n ${PLATFORM_FILE:-} ]]; then
+        k "$dc" apply -f "$PLATFORM_FILE" >/dev/null
+    else
+        k "$dc" apply -f - >/dev/null <<CFG
 apiVersion: gateway.networking.k8s.io/v1
 kind: GatewayClass
 metadata: {name: eg}
@@ -61,6 +69,7 @@ spec:
   listeners:
     - {name: http, protocol: HTTP, port: 80, allowedRoutes: {namespaces: {from: All}}}
 CFG
+    fi
     k "$dc" apply -f "$ROOT/deploy/spoke-work-agent-traffic.yaml" >/dev/null
     wait_for "$dc: the Gateway has an address" 120 bash -c "[[ -n \$(kubectl --context kind-${PFX}$dc -n gateway-infra get gateway public-gw -o jsonpath='{.status.addresses[0].value}') ]]"
 done
@@ -115,12 +124,12 @@ for dc in "${DCS[@]}"; do k "$dc" -n k8gb rollout status deploy/k8gb --timeout=1
 # The clients' recursive resolver: a second bind that follows the delegation to whichever
 # CoreDNS answers and caches by TTL, as the resolver of a real client does. A client that
 # asked the authoritative server directly would be given the delegation, not an address.
-RESOLVER=cattleset-traffic-lab-resolver
+RESOLVER=${PFX}lab-resolver
 mkdir -p "$ZONE_DIR/resolver"
 cat >"$ZONE_DIR/resolver/named.conf" <<CFG
 options { directory "/var/cache/bind"; recursion yes; listen-on { any; }; allow-query { any; }; allow-recursion { any; }; dnssec-validation no; };
 zone "example.com" { type static-stub; server-addresses { $BIND_IP; }; };
 CFG
 docker rm -f "$RESOLVER" >/dev/null 2>&1 || true
-docker run -d --name "$RESOLVER" --network "$NET" --ip 172.31.0.54 -v "$ZONE_DIR/resolver:/etc/bind:ro" "$BIND_IMAGE" -g -c /etc/bind/named.conf >/dev/null
+docker run -d --name "$RESOLVER" --network "$NET" --ip "$RESOLVER_IP" -v "$ZONE_DIR/resolver:/etc/bind:ro" "$BIND_IMAGE" -g -c /etc/bind/named.conf >/dev/null
 echo "k8gb is up. Next: hack/traffic-lab/k8gb/run.sh"

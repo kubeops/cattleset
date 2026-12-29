@@ -27,7 +27,7 @@
 host=$1
 dur=$2
 gap=${3:-0.1}
-resolver=${RESOLVER:-172.31.0.54}
+resolver=${RESOLVER:-${RESOLVER_IP:-172.31.0.54}}
 end=$((SECONDS + dur))
 pinned_ip=
 while ((SECONDS < end)); do

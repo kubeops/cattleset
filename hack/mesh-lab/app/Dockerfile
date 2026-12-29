@@ -13,7 +13,7 @@
 # limitations under the License.
 
 FROM postgres:17-alpine
-RUN apk add --no-cache busybox-extras curl && mkdir -p /www/cgi-bin && echo ok > /www/healthz
+RUN apk add --no-cache busybox-extras curl && mkdir -p /www/cgi-bin && echo ok > /www/healthz && echo ok > /www/livez
 COPY orders /www/cgi-bin/orders
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /www/cgi-bin/orders /entrypoint.sh

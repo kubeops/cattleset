@@ -111,16 +111,19 @@ kind: L2Advertisement
 metadata: {name: lab, namespace: metallb-system}
 CFG
 }
-log "MetalLB on the Members (the east-west gateways and ingress gateways need LoadBalancer addresses)"
-pool=10
-for dc in "${DCS[@]}"; do
-    [[ -n $NO_METALLB ]] && break
-    k "$dc" apply -f "$LAB/metallb-native.yaml" >/dev/null
-    k "$dc" -n metallb-system rollout status deploy/controller --timeout=180s >/dev/null
-    k "$dc" -n metallb-system rollout status ds/speaker --timeout=180s >/dev/null
-    until mlb_config "$pool" | k "$dc" apply -f - >/dev/null 2>&1; do sleep 2; done
-    pool=$((pool + 50))
-done
+# WITH_METALLB=0 skips it for a case that has no LoadBalancer Service (hack/e2e-arch).
+if [[ ${WITH_METALLB:-1} == 1 ]]; then
+    log "MetalLB on the Members (the east-west gateways and ingress gateways need LoadBalancer addresses)"
+    pool=10
+    for dc in "${DCS[@]}"; do
+        [[ -n $NO_METALLB ]] && break
+        k "$dc" apply -f "$LAB/metallb-native.yaml" >/dev/null
+        k "$dc" -n metallb-system rollout status deploy/controller --timeout=180s >/dev/null
+        k "$dc" -n metallb-system rollout status ds/speaker --timeout=180s >/dev/null
+        until mlb_config "$pool" | k "$dc" apply -f - >/dev/null 2>&1; do sleep 2; done
+        pool=$((pool + 50))
+    done
+fi
 
 log "OCM $OCM_VERSION: hub on cattleset-hub, managed clusters dc-a and dc-b"
 HUBIP=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$HUB-control-plane")

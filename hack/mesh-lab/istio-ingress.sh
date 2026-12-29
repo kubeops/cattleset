@@ -17,6 +17,7 @@
 # An Istio ingress gateway on each Member (the gateway Helm chart of the Istio $ISTIO_VERSION release)
 # and the Gateway and VirtualService that route orders-api.example.com to the orders-api
 # Service. These are the platform team's objects on each Member, not CattleSet's.
+# ROUTES_FILE replaces the lab's copy (hack/e2e-arch applies design/manifests/06-istio/20-mesh.yaml itself).
 
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -27,7 +28,7 @@ for dc in "${DCS[@]}"; do
     helm --kube-context "kind-${PFX}$dc" upgrade --install istio-ingress "$ISTIO_DIR/manifests/charts/gateway" -n istio-ingress \
         --set resources.requests.cpu=50m --set resources.requests.memory=64Mi \
         --set autoscaling.enabled=false --set replicaCount=1 >/dev/null
-    k "$dc" apply -f "$HERE/istio-ingress-routes.yaml" >/dev/null
+    k "$dc" apply -f "${ROUTES_FILE:-$HERE/istio-ingress-routes.yaml}" >/dev/null
     k "$dc" -n istio-ingress rollout status deploy/istio-ingress --timeout=180s >/dev/null
     wait_for "$dc: ingress gateway has an address" 60 bash -c "[[ -n \$(kubectl --context kind-${PFX}$dc -n istio-ingress get svc istio-ingress -o jsonpath='{.status.loadBalancer.ingress[0].ip}') ]]"
     echo "  $dc ingress: $(k "$dc" -n istio-ingress get svc istio-ingress -o jsonpath='{.status.loadBalancer.ingress[0].ip}')"
