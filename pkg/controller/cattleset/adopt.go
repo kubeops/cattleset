@@ -27,6 +27,7 @@ import (
 	core "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -61,8 +62,18 @@ func applyAdoption(desired map[string]SiteDesired, incumbent string, replicas in
 // incumbent and whether enablement is still in progress. Enablement is in
 // progress while any Member site has fewer ready replicas than its pre-adoption
 // desired count (a seeded standby not yet up).
+//
+// Enablement happens once. "Some site has fewer ready replicas than desired" is
+// also true during every scale-up, rollout and DC return, so without a memory the
+// incumbent (the local cluster when it is a Member, which is the layout with the
+// hub on one of two clusters) was snapped to full replicas at each of them: a
+// standby scaled up for every rollout, and an ActiveActive herd ran double its
+// replicas whenever a site was recovering. AdoptionComplete is that memory.
 func (r *Reconciler) adoptionState(ctx context.Context, cs *api.CattleSet, in PostureInput, desired map[string]SiteDesired) (string, bool) {
 	incumbent := r.incumbentSite(cs, in)
+	if meta.IsStatusConditionTrue(cs.Status.Conditions, api.ConditionAdoptionComplete) {
+		return incumbent, false
+	}
 
 	enabling := false
 	for _, sd := range desired {

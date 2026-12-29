@@ -66,6 +66,16 @@ Steady (verified: converged on both sites about 75 s after the move). The hub's 
 restarted spoke keeps its last admission until its gate agent runs again (14 to 47 s measured with the old 15 s
 leader lease; a gate agent alone now uses a 6 s lease). The database refused the writes in every case.
 
+## Choosing a standby size
+
+`standbyReplicas` trades cost for failover time. `design/` has the five architectures with manifests. Things to know before you pick one:
+
+- With `standbyReplicas: 0` (pilot light) a rollout has no canary in the standby DC: the standby converges trivially, so a bad image meets the serving DC first. Use `standbyReplicas: 1` if you need that protection and your pod can start without the database.
+- Set `admission.minReadyReplicas` on a warm or pilot-light herd. Without it a promoted site is admitted with no pods.
+- Standby pods must pass readiness without a writable database; the gate, not readiness, keeps traffic out of the standby.
+- A Deployment created by an older controller with `spec.autoscaling` may lose its replica count on a rollout until its HPA has written the scale once.
+- Two herds that sync the same ConfigMap work; the `herd` label on the object shows the last writer.
+
 ## What your application must do
 
 - Retry, with idempotent writes: a failover is seconds to about a minute of errors, and a request that timed out may

@@ -221,6 +221,9 @@ func newHarness(t *testing.T, appActive, dbActive string, extra ...client.Object
 		rec:   record.NewFakeRecorder(100),
 		now:   time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC),
 	}
+	// The herd metrics are process-global: a herd left behind would show up in the
+	// tests that count series.
+	t.Cleanup(func() { forgetHerdMetrics("orders", "orders-api") })
 	h.r = &Reconciler{Client: c, Reader: c, Scheme: c.Scheme(), Recorder: h.rec, Coord: h.coord, Now: func() time.Time { return h.now }}
 	return h
 }
@@ -306,6 +309,9 @@ type siteState struct {
 	admission string // the gate agent's admission annotation ("" for none)
 	beat      time.Time
 	applied   bool
+	// pods is status.replicas of the site's Deployment, reported as the "replicas"
+	// feedback value. Left zero, the feedback value is not sent.
+	pods int32
 }
 
 // siteUp sets a site's ManifestWork status as the OCM work agent would after the
@@ -324,6 +330,9 @@ func (h *harness) siteUp(cluster string, st siteState) {
 		return apiworkv1.FeedbackValue{Name: n, Value: apiworkv1.FieldValue{Type: apiworkv1.String, String: ptr.To(v)}}
 	}
 	vals := []apiworkv1.FeedbackValue{i(feedbackReady, int64(st.available)), i(feedbackUpdated, int64(st.available)), i(feedbackAvailable, int64(st.available))}
+	if st.pods > 0 {
+		vals = append(vals, i(feedbackReplicas, int64(st.pods)))
+	}
 	if st.admission != "" {
 		vals = append(vals, s(feedbackAdmission, st.admission), s(feedbackHeartbeat, st.beat.UTC().Format(time.RFC3339)))
 	}

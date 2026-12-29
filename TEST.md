@@ -21,6 +21,12 @@ Or via the Docker harness: `make test` (alias `make unit-tests`). Key suites:
 
 The fake client cannot do server-side apply, so the reconcile tests use a small shim that applies as create-or-replace and merges the herd's FailoverGroup member entry. It is a stand-in for the part of server-side apply the tests rely on, not a model of field ownership.
 
+## The design reference architectures
+
+`design/` holds five DC/DR reference architectures with their manifests. `pkg/controller/cattleset/design_test.go`, `design_world_test.go` and `design_scenarios_test.go` load every file under `design/manifests` (strictly), run each CattleSet through the real webhook defaulting and validation, and drive the real reconciler through steady state, unplanned DC loss, planned switchover and failback, with the gate decision made by the real `gate.Evaluate`. The world around the reconciler (dr-controlplane's Lease moves, KubeDB's writable database, the work agent's feedback) is played by the test. `TestDesignDocsEmbedTheManifests` fails when a document's embedded manifest differs from its file. Set `DESIGN_DUMP_DIR` to write the rendered Gslb and HTTPRoute objects, for a server-side dry-run against the real k8gb and Gateway API CRDs.
+
+`ocm_replicas_e2e_test.go` (build tag `ocm`) runs the controller's ManifestWorks through a real OCM work agent: create a kind cluster, make it both OCM hub and managed cluster `spoke-1` (`clusteradm init`, `join --cluster-name spoke-1 --force-internal-endpoint-lookup`, `accept`), then `KUBECONFIG=<it> go test -tags ocm ./pkg/controller/cattleset -run OCM -v`. It checks that a pilot-light promotion scales up, and that a rollout of a fresh site never dips the replica count.
+
 ## What the unit tests do not cover
 
 These need a real cluster, and are listed in `DESIGN.md` section 14: the database's Service being empty on the standby spoke, a non-slice pod reaching the database Service, the OCM work agent resolving the annotation JSONPath feedback, the joined planned-move path with dr-controlplane and the agents, and every timing figure.

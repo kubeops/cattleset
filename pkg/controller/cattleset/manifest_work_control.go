@@ -196,13 +196,30 @@ func renderPDB(cs *api.CattleSet, site SiteDesired) *policyv1.PodDisruptionBudge
 // wiring the Deployment's status feedback and, for a gated Service, the
 // ServerSideApply + ignoreFields on spec.selector so the OCM work agent never
 // reverts the spoke gate agent's admission flip (design Section 6).
-func buildManifestWork(cs *api.CattleSet, site SiteDesired, objs []client.Object, gated bool) (*apiworkv1.ManifestWork, error) {
+//
+// live says the site's Deployment already runs pods (its ManifestWork feedback
+// reports status.replicas above zero). It gates the replicas ignore rule, because
+// that rule is unsafe in two situations, both reproduced on a real OCM work agent
+// (v1.4.0, which strips an ignored field from the applied payload on every update):
+//
+//   - The Deployment sits at zero (a pilot-light standby that is being promoted).
+//     OnSpokePresent ignores the hub's new count, so the site stays at zero, and
+//     Kubernetes disables an HPA whose target has no replicas: the site never
+//     scales up. While live is false the Deployment keeps the plain Update
+//     strategy, which writes the count; the rule starts once pods exist.
+//   - The Deployment was created by a server-side apply that carried replicas.
+//     The work agent's apply then owns the field, and the next apply without it
+//     (any template or label change) removes the field, so the API server defaults
+//     it to 1 and the site drops to one pod until the HPA climbs back. The Update
+//     strategy creates the Deployment instead, so the field belongs to an Update
+//     entry that a later server-side apply never removes.
+func buildManifestWork(cs *api.CattleSet, site SiteDesired, objs []client.Object, gated, live bool) (*apiworkv1.ManifestWork, error) {
 	manifests := make([]apiworkv1.Manifest, 0, len(objs))
 	var configs []apiworkv1.ManifestConfigOption
 	autoscaled := false
 	for _, obj := range objs {
 		if _, ok := obj.(*autoscalingv2.HorizontalPodAutoscaler); ok {
-			autoscaled = true
+			autoscaled = live
 		}
 	}
 

@@ -105,9 +105,23 @@ func renderGslb(cs *api.CattleSet, mode api.CattleMode, holder string) *unstruct
 	u.SetNamespace(cs.Namespace)
 	u.SetLabels(renderedLabels(cs, nil))
 	_ = unstructured.SetNestedMap(u.Object, strategy, "spec", "strategy")
-	// The Gslb's embedded Ingress spec routes the host to the local Service; the
-	// resolvedGeoTags follow from the healthy endpoints, which the gate controls.
-	// k8gb's schema takes rules as a list of Ingress rules with a backend.
+	if cs.Spec.Traffic.HTTPRoute != nil {
+		// A herd that publishes through the Gateway API points k8gb at its HTTPRoute
+		// (spec.resourceRef): k8gb then reads the hostnames and backends from the
+		// route and the addresses from its Gateway. An embedded ingress spec would
+		// make k8gb create an Ingress of its own, which needs an Ingress controller
+		// and publishes that controller's addresses instead of the Gateway's.
+		ref := map[string]any{
+			"apiVersion": gwv1.GroupVersion.String(),
+			"kind":       "HTTPRoute",
+			"name":       cs.Spec.Traffic.ServiceName,
+		}
+		_ = unstructured.SetNestedMap(u.Object, ref, "spec", "resourceRef")
+		return u
+	}
+	// Without a route k8gb builds an Ingress from the embedded spec, which routes
+	// the host to the local Service; the resolved geo tags follow from the healthy
+	// endpoints, which the gate controls. The rules are networking.k8s.io/v1 ones.
 	rule := map[string]any{
 		"host": g.Host,
 		"http": map[string]any{

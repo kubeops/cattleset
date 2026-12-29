@@ -1,0 +1,94 @@
+# DC/DR reference architectures for CattleSet
+
+Five reference architectures for one application across **two Kubernetes clusters** (two Member
+workload clusters, here `dc-a` and `dc-b`), with the manifests to deploy each and an executable check
+that the documents match the code.
+
+| # | Architecture | Standby capacity | Data tier | Who serves | Failover waits for | Doc |
+|---|---|---|---|---|---|---|
+| 1 | Active-passive, hot standby | full copy running, closed | single writer | one DC | the database | [01](01-hot-standby.md) |
+| 2 | Active-passive, warm standby | `standbyReplicas` < `replicas`, autoscaled | single writer | one DC | the database, then a scale-up | [02](02-warm-standby.md) |
+| 3 | Active-passive, pilot light | none (`standbyReplicas: 0`) | single writer | one DC | the database, then a full start | [03](03-pilot-light.md) |
+| 4 | Active-active | both sites carry a share, survivor surges | none, or leaderless | both DCs | nothing (no failover step) | [04](04-active-active.md) |
+| 5 | Mutual DR | per application, as 1 to 3 | one per application | both DCs, different apps | per application | [05](05-mutual-dr.md) |
+
+## How to choose
+
+1. **Is the data tier single-writer (PostgreSQL, MySQL)?** Then 4 is out for that application (the webhook rejects it). Choose 1, 2 or 3.
+   A leaderless tier (Cassandra, Weaviate, YugabyteDB) or no data tier allows 4.
+2. **How long may failover take?** Seconds to a minute (the database's own time): 1. A scale-up on top: 2. A full start on top: 3.
+3. **How much idle capacity can you pay for?** Full: 1. Some: 2. None: 3.
+4. **Do you have two applications and want both DCs working?** 5, and size each DC for both.
+5. **Can you size each DC for 100% of the load?** Required for 4 to survive a loss without degrading, and for 5.
+
+## What the control plane needs
+
+"Two clusters" is the workload. The control plane is more than that, and automatic failover needs a third vote.
+
+| Component | Where | Why |
+|---|---|---|
+| OCM hub (ManifestWork) | outside the two Members, or on one | carries every object to the spokes |
+| CattleSet hub controller | with the hub | renders sites, reads feedback, sets capacity |
+| dr-controlplane | with the hub, and an agent on every spoke | moves the Leases and the FailoverGroup phases |
+| Arbiter (third vote) | a third location: a small cluster, or the hub cluster | breaks the tie between two Members |
+| Gate agent | every spoke | admits or closes a site from local state, with no hub in the loop |
+
+A `PlacementPolicy` in `failoverPolicy.mode: TwoDC` has two Members and one Arbiter (or Witness). All the manifests here use it.
+The Arbiter runs no application pods.
+
+| Layout | What you get | What you do not get |
+|---|---|---|
+| Two Members and a third location for hub, dr-controlplane and Arbiter (**recommended**) | Everything in 1 to 5, automatic failover of either DC | |
+| Two clusters only, hub on one of them | Spokes keep admitting from local state when the hub is gone (a hub outage of 5 min 44 s was verified, see `docs/production-guide.md`). Architectures 1 and 4 sized for 100% per site survive losing the hub's DC | **No automatic failover** (no tie-break vote). When the hub's DC is lost, capacity is frozen and nothing is reported, so a warm or pilot-light standby **does not scale up**, and a planned switchover is impossible. Recovery is manual: break-glass Lease override `dc-failover/<lease>-override` on the surviving DC |
+| Two clusters, hub on the standby one | Failover of the other DC works as long as dr-controlplane has a vote | Losing the hub's DC loses the controller |
+
+This is derived from DESIGN.md and the production guide. dr-controlplane is not in this repository and its two-vote behavior was not run.
+
+## Verified, and not verified
+
+**Verified by tests that run in `go test ./...`** (`pkg/controller/cattleset/design_*_test.go`): every manifest decodes strictly and passes the real webhook defaulting
+and validation without warnings; for each architecture, the real reconciler (with the real gate decision function) renders the replica counts, HPA floors, GSLB
+and HTTPRoute objects and `servingDCs` the documents state, through steady state, unplanned loss (including the step where the Lease has moved but
+the database is not writable), planned switchover (including to a cold site) and failback; also with the hub controller on a Member; every manifest is
+embedded in the documents verbatim (`TestDesignDocsEmbedTheManifests`).
+
+**Verified on real software:** the replica handling of a pilot-light promotion and of a rollout of a fresh site, on a real kind cluster with
+real OCM v1.4.0 (`go test -tags ocm`, see TEST.md); two herds sharing a synced object on real OCM v1.4.0.
+
+**Not verified:** the time a failover takes for architectures 2, 3, 4 and 5 (not measured); CPU-driven HPA scaling (needs metrics-server);
+dr-controlplane's behavior (the test plays it); an end-to-end run with k8gb and a real Gateway implementation; OCM main's fix for ignored fields (not in
+a release as of OCM v1.4.0).
+
+### Measured and not measured
+
+Figures from `docs/production-guide.md` (lab, two spokes and a hub, KubeDB PostgreSQL DC-DR, November 2026, standby capacity mode not stated):
+
+| Event | Write outage | Lost acknowledged writes |
+|---|---|---|
+| Planned database switchover (6 runs, one during a rollout) | 7 to 26 s (23 s with the rollout) | 0 |
+| VM stopped | 75 to 88 s | 0 |
+
+They apply to the database's part of architectures 1 to 3. **Not measured:** the scale-up time of 2 and 3, the surge time of 4, anything for 5.
+
+## Gaps found and fixed while writing these
+
+Each has a regression test; the evidence is in the report that accompanies the change.
+
+1. **Pilot light never scaled up with `spec.autoscaling`** (renders `ignoreFields $.spec.replicas` from the first apply, so a Deployment live at 0 stayed at 0 and the HPA reported `ScalingDisabled`). Real OCM v1.4.0. Fixed: the ignore applies once the site has pods.
+2. **A site's count was reset by the work agent** when the ignored field was dropped from the apply payload (released OCM agents strip ignored fields; upstream main overlays the live value but is not released). Real OCM v1.4.0: replicas fell 3 to 1 on a rollout. Fixed by creating the site with the Update strategy and switching to server-side apply with ignore only once the site has pods (so the count is already owned by the Update entry).
+3. **Adoption re-armed on every `ready < desired`** and snapped the incumbent to full replicas during scale-ups and DC returns when the hub controller sat on a Member. Fixed with a sticky `AdoptionComplete` condition.
+4. **Active-active surge was dropped as soon as the returning DC's health Lease was fresh.** Fixed: held until the returning site serves at its base share.
+5. **k8gb Gslb with an HTTPRoute** rendered an embedded `ingress` block that makes k8gb create an Ingress. Fixed: `spec.resourceRef` to the HTTPRoute.
+
+## Limits not fixed
+
+- A pilot-light standby (0 replicas) gives no canary protection in a rollout: use `standbyReplicas: 1`.
+- CattleSet renders the legacy k8gb group `k8gb.absa.oss/v1beta1`. The k8gb chart serves it and the newer `k8gb.io`.
+- Deployments created by an older controller through the old server-side-apply path can still lose their count on a rollout until an HPA has written the scale once.
+- Two herds sharing a synced object: the `herd` label shows the last writer.
+
+## Using the manifests
+
+Each directory under `manifests/` is one deployment; the data-tier FailoverGroup is KubeDB's and dr-controlplane's to create (it is there so `dependsOn` resolves).
+`dc-a`, `dc-b` and `arbiter` are ManagedCluster names; replace them, the image, the host and the Gateway.
+Secrets here are placeholders.

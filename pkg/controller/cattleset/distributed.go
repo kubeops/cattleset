@@ -175,6 +175,10 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 	prev := previousSites(cs)
 	in := postureInput(cs, rules, d.Mode)
 	in.Stale = staleMembers(health)
+	in.Previous = prev
+	if d.Mode == api.CattleModeActiveActive {
+		in.Stale = holdSurgeWhileRecovering(cs, in, members, in.Stale, views, d.Gate != nil)
+	}
 	hold := false
 	if d.Mode == api.CattleModeActivePassive {
 		admitted := map[string]bool{}
@@ -219,6 +223,9 @@ func (r *Reconciler) reconcileDistributed(ctx context.Context, cs *api.CattleSet
 	// Distribution flip (false to true): keep the incumbent site active until
 	// every site is ready, so enabling DR under load drops no endpoints.
 	incumbent, enabling := r.adoptionState(ctx, cs, in, desired)
+	if !enabling {
+		setCond(cs, now, api.ConditionAdoptionComplete, true, "AllSitesReady", "every Member site has been ready at its desired count")
+	}
 	applyAdoption(desired, incumbent, in.Replicas, enabling)
 
 	sites := sortedSites(desired)
@@ -400,6 +407,65 @@ func staleMembers(health map[string]LeaseObservation) map[string]bool {
 	return stale
 }
 
+// holdSurgeWhileRecovering keeps a returning Member counted as lost, so the
+// survivors keep the surge they took when it went down, until the Member is
+// serving again. Capacity scales down late: the health Lease of a returning DC
+// is fresh long before its pods are up (the kubelet restarts them, the work agent
+// reports again a minute later), and the survivors carry all the traffic until
+// its gate admits. Dropping the surge on the Lease alone cut them back to their
+// base share while they were still the only site serving.
+//
+// A Member is recovering when it is alive but was reported unhealthy on the last
+// pass, or when the herd is still surged and the Member is not serving at its
+// base share yet (that many available pods, and admitted when there is a gate).
+// The surge is what the previous pass rendered: a herd whose sites sum to more
+// than replicas.
+func holdSurgeWhileRecovering(cs *api.CattleSet, in PostureInput, members []string, stale map[string]bool, views map[string]siteView, gated bool) map[string]bool {
+	prevHealthy := map[string]bool{}
+	for _, s := range cs.Status.Sites {
+		prevHealthy[s.ClusterName] = s.Healthy
+	}
+	var prevTotal int32
+	for _, c := range members {
+		prevTotal += in.Previous[c].Replicas
+	}
+	surged := prevTotal > in.Replicas
+	base := activeActiveBase(in, members)
+	var out map[string]bool
+	mark := func(c string) {
+		if out == nil {
+			out = map[string]bool{}
+			for k, v := range stale {
+				out[k] = v
+			}
+		}
+		out[c] = true
+	}
+	for _, c := range members {
+		if stale[c] {
+			continue
+		}
+		wasDown := false
+		if h, known := prevHealthy[c]; known && !h {
+			wasDown = true
+		}
+		v := views[c]
+		serving := v.Healthy && v.Feedback.available >= base[c]
+		if gated {
+			// Admission does not look at pods: a returning DC's agent admits as soon as
+			// its local instance is ready, with no application pod up yet.
+			serving = serving && v.Admitted
+		}
+		if (wasDown && surged) || (surged && !serving && base[c] > 0) {
+			mark(c)
+		}
+	}
+	if out == nil {
+		return stale
+	}
+	return out
+}
+
 // nextWake is when the reconcile must run again for lack of any event: just after
 // the earliest Lease expires. A plain Lease renewal produces no event (it would
 // reconcile every herd every few seconds), so expiry is detected by this timer.
@@ -492,7 +558,7 @@ func (r *Reconciler) applySiteManifestWork(ctx context.Context, cs *api.CattleSe
 		objs = append(objs, hpa)
 	}
 
-	mw, err := buildManifestWork(cs, site, objs, spec != nil)
+	mw, err := buildManifestWork(cs, site, objs, spec != nil, r.siteHasPods(ctx, cs, site.ClusterName))
 	if err != nil {
 		return err
 	}
@@ -500,6 +566,14 @@ func (r *Reconciler) applySiteManifestWork(ctx context.Context, cs *api.CattleSe
 		return err
 	}
 	return r.applyTrafficWork(ctx, cs, site.ClusterName, mode, primaryDC)
+}
+
+// siteHasPods reports whether the site's Deployment has been seen running pods,
+// from the last ManifestWork feedback. A missing work, or feedback that has not
+// arrived yet, reads as no: the safe answer is the plain Update strategy, which
+// writes the hub's count (see buildManifestWork).
+func (r *Reconciler) siteHasPods(ctx context.Context, cs *api.CattleSet, cluster string) bool {
+	return r.readSiteFeedback(ctx, cs, cluster).replicas > 0
 }
 
 // applyTrafficWork applies the site's optional traffic objects (HTTPRoute, k8gb

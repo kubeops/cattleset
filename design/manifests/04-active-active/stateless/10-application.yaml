@@ -1,0 +1,88 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: catalog
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: catalog-web-config
+  namespace: catalog
+data:
+  LOG_LEVEL: info
+---
+# No failoverPolicy: a stateless herd has nothing to order against. replicaIndices is
+# not meaningful for an application and stays empty.
+apiVersion: apps.k8s.appscode.com/v1
+kind: PlacementPolicy
+metadata:
+  name: catalog-web-geo
+spec:
+  clusterSpreadConstraint:
+    distributionRules:
+      - { clusterName: dc-a, replicaIndices: [], role: Member }
+      - { clusterName: dc-b, replicaIndices: [], role: Member }
+      # The third vote: the stretched OCM hub. It runs no application pods.
+      - { clusterName: arbiter, replicaIndices: [], role: Arbiter }
+---
+apiVersion: apps.k8s.appscode.com/v1
+kind: CattleSet
+metadata:
+  name: catalog-web
+  namespace: catalog
+spec:
+  distributed: true
+  replicas: 6
+  selector:
+    matchLabels: { app: catalog-web }
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  template:
+    metadata:
+      labels: { app: catalog-web }
+    spec:
+      containers:
+        - name: api
+          image: harbor.local/catalog/web:5.1.0
+          ports:
+            - { name: http, containerPort: 8080 }
+          envFrom:
+            - configMapRef: { name: catalog-web-config }
+          env:
+            - { name: SERVING_FILE, value: /etc/podinfo/serving }
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          # Readiness must not depend on the database: a standby site's database Service
+          # has no endpoints, and admission, not readiness, keeps traffic out of it.
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /livez, port: http }
+          volumeMounts:
+            - { name: podinfo, mountPath: /etc/podinfo }
+      volumes:
+        # The gate agent labels the pods apps.k8s.appscode.com/serving=true|false. The
+        # application watches this file and closes long-lived connections when it turns
+        # false: closing a Service stops new connections only.
+        - name: podinfo
+          downwardAPI:
+            items:
+              - { path: serving, fieldRef: { fieldPath: "metadata.labels['apps.k8s.appscode.com/serving']" } }
+  podPlacementPolicy: { name: catalog-web-geo }
+  topology:
+    mode: ActiveActive
+    surgeOnFailover: 100%       # the survivor takes over the whole lost share
+  autoscaling:                  # one HorizontalPodAutoscaler per site; its floor follows the posture
+    maxReplicas: 12
+  syncResources:
+    - { kind: ConfigMap, name: catalog-web-config }
+  traffic:
+    serviceName: catalog-web
+    ports:
+      - { name: http, port: 80, targetPort: http }
+    gslb: { host: catalog-web.example.com, ttlSeconds: 30 }
+    httpRoute:
+      parentRefs:
+        - { name: public-gw, namespace: gateway, sectionName: https }

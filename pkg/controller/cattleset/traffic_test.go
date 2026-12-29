@@ -108,3 +108,29 @@ func TestRenderTrafficDisabledWhenUnset(t *testing.T) {
 		t.Error("no Gslb expected")
 	}
 }
+
+// k8gb reads a Gateway API route through spec.resourceRef. An embedded ingress
+// spec would have it create an Ingress that needs an Ingress controller, in a
+// cluster that publishes through a Gateway.
+func TestRenderGslbPointsAtTheHTTPRouteWhenThereIsOne(t *testing.T) {
+	cs := trafficHerd()
+	u := renderGslb(cs, api.CattleModeActiveActive, "")
+	ref, found, _ := unstructured.NestedMap(u.Object, "spec", "resourceRef")
+	if !found || ref["kind"] != "HTTPRoute" || ref["name"] != "orders-api" || ref["apiVersion"] != "gateway.networking.k8s.io/v1" {
+		t.Fatalf("resourceRef = %v", ref)
+	}
+	if _, found, _ := unstructured.NestedMap(u.Object, "spec", "ingress"); found {
+		t.Error("a Gslb with a resourceRef must not also embed an ingress spec")
+	}
+
+	// No route: k8gb builds the Ingress from the embedded rules.
+	cs.Spec.Traffic.HTTPRoute = nil
+	u = renderGslb(cs, api.CattleModeActiveActive, "")
+	rules, found, _ := unstructured.NestedSlice(u.Object, "spec", "ingress", "rules")
+	if !found || len(rules) != 1 {
+		t.Fatalf("ingress rules = %v", rules)
+	}
+	if _, found, _ := unstructured.NestedMap(u.Object, "spec", "resourceRef"); found {
+		t.Error("no route, no resourceRef")
+	}
+}

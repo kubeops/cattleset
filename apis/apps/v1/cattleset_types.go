@@ -564,9 +564,15 @@ type CattleSetStatus struct {
 
 // Condition types surfaced on CattleSetStatus.
 const (
-	ConditionAvailable          = "Available"
-	ConditionProgressing        = "Progressing"
-	ConditionPostureConverged   = "PostureConverged"
+	ConditionAvailable        = "Available"
+	ConditionProgressing      = "Progressing"
+	ConditionPostureConverged = "PostureConverged"
+	// ConditionAdoptionComplete turns True once, the first time every Member site
+	// has been ready at its desired count, and stays True. Until then the
+	// incumbent site of a distribution flip is kept at full replicas; after it, a
+	// site that is not ready (a scale-up, a rollout, a returning DC) never moves
+	// the incumbent.
+	ConditionAdoptionComplete   = "AdoptionComplete"
 	ConditionFailoverInProgress = "FailoverInProgress"
 	ConditionLeaseAccessible    = "LeaseAccessible"
 

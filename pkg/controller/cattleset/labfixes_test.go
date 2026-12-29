@@ -160,6 +160,9 @@ func TestTrafficObjectsAreValid(t *testing.T) {
 		t.Fatalf("HTTPRoute backend port = %v, want the Service port 8080", got)
 	}
 
+	// Without a route the Gslb embeds the ingress rules k8gb builds its Ingress from
+	// (with a route it points at the route instead, see traffic_test.go).
+	cs.Spec.Traffic.HTTPRoute = nil
 	g := renderGslb(cs, api.CattleModeActivePassive, "spoke-1")
 	rules, found, err := unstructured.NestedSlice(g.Object, "spec", "ingress", "rules")
 	if err != nil || !found || len(rules) != 1 {

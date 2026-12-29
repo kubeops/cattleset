@@ -1,0 +1,363 @@
+/*
+Copyright AppsCode Inc. and Contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package cattleset
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	api "kubeops.dev/cattleset/apis/apps/v1"
+	webhook "kubeops.dev/cattleset/pkg/webhooks/apps/v1"
+	petsetapi "kubeops.dev/petset/apis/apps/v1"
+
+	authenticationv1 "k8s.io/api/authentication/v1"
+	core "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	yamlutil "k8s.io/apimachinery/pkg/util/yaml"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	sigsyaml "sigs.k8s.io/yaml"
+)
+
+// The design/ folder holds five reference architectures for running one application
+// across two Member clusters, with manifests under design/manifests. This file makes
+// the folder executable: every manifest is decoded strictly, defaulted and validated
+// by the real webhook, and then driven through the real reconciler (design_world_test.go)
+// so that the documents cannot say anything the code does not do.
+
+const (
+	designDir          = "../../../design"
+	designManifestsDir = designDir + "/manifests"
+)
+
+// designUnit is one directory of manifests: one self-contained deployment of one or
+// more herds.
+type designUnit struct {
+	name     string // relative to design/manifests, e.g. 03-pilot-light/plain
+	groups   []*petsetapi.FailoverGroup
+	policies []*petsetapi.PlacementPolicy
+	herds    []*api.CattleSet
+	others   []client.Object // Namespace, ConfigMap, Secret
+	files    []string
+}
+
+// loadDesign reads every YAML file under design/manifests, strictly: an unknown
+// field, or a kind the harness does not know, fails the test.
+func loadDesign(t *testing.T) map[string]*designUnit {
+	t.Helper()
+	units := map[string]*designUnit{}
+	err := filepath.WalkDir(designManifestsDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".yaml") {
+			return err
+		}
+		rel, _ := filepath.Rel(designManifestsDir, filepath.Dir(path))
+		u := units[rel]
+		if u == nil {
+			u = &designUnit{name: rel}
+			units[rel] = u
+		}
+		u.files = append(u.files, path)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		r := yamlutil.NewYAMLReader(bufio.NewReader(bytes.NewReader(raw)))
+		for {
+			doc, err := r.Read()
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			var tm metav1.TypeMeta
+			if err := sigsyaml.Unmarshal(doc, &tm); err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+			if tm.Kind == "" {
+				continue // a document of comments only
+			}
+			var obj client.Object
+			switch tm.APIVersion + " " + tm.Kind {
+			case "apps.k8s.appscode.com/v1 FailoverGroup":
+				g := &petsetapi.FailoverGroup{}
+				obj, u.groups = g, append(u.groups, g)
+			case "apps.k8s.appscode.com/v1 PlacementPolicy":
+				p := &petsetapi.PlacementPolicy{}
+				obj, u.policies = p, append(u.policies, p)
+			case "apps.k8s.appscode.com/v1 CattleSet":
+				c := &api.CattleSet{}
+				obj, u.herds = c, append(u.herds, c)
+			case "v1 Namespace":
+				o := &core.Namespace{}
+				obj, u.others = o, append(u.others, o)
+			case "v1 ConfigMap":
+				o := &core.ConfigMap{}
+				obj, u.others = o, append(u.others, o)
+			case "v1 Secret":
+				o := &core.Secret{}
+				obj, u.others = o, append(u.others, o)
+			default:
+				t.Fatalf("%s: the design harness does not know %s %s; teach it, or the manifest is not what the document claims", path, tm.APIVersion, tm.Kind)
+			}
+			if err := sigsyaml.UnmarshalStrict(doc, obj); err != nil {
+				t.Fatalf("%s: %s %s does not decode strictly: %v", path, tm.Kind, "", err)
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Assert the input: a loader that finds nothing must not pass.
+	if len(units) < designWantUnits {
+		t.Fatalf("found %d manifest directories under %s, want at least %d", len(units), designManifestsDir, designWantUnits)
+	}
+	for name, u := range units {
+		if len(u.herds) == 0 || len(u.policies) != len(u.herds) {
+			t.Fatalf("%s: %d CattleSets and %d PlacementPolicies, want one policy per herd", name, len(u.herds), len(u.policies))
+		}
+	}
+	return units
+}
+
+// designWantUnits is the number of manifest directories the documents describe: the
+// five architectures, of which the pilot light and the active-active ones have two
+// variants each.
+const designWantUnits = 7
+
+func sortedUnits(units map[string]*designUnit) []*designUnit {
+	names := make([]string, 0, len(units))
+	for n := range units {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := make([]*designUnit, 0, len(names))
+	for _, n := range names {
+		out = append(out, units[n])
+	}
+	return out
+}
+
+// tierFixture says what the data tier behind a FailoverGroup is. The group itself is
+// in the manifests (KubeDB owns it in a real cluster); what its members are is what
+// KubeDB's operator reports, so it is the one thing the test has to supply.
+type tierFixture struct {
+	apiGroup, kind, namespace, name string
+}
+
+var (
+	postgres = func(name string) tierFixture { return tierFixture{"kubedb.com", "Postgres", "db", name} }
+
+	// designTiers maps unit name, then data-tier group, to the member that group reports.
+	designTiers = map[string]map[string]tierFixture{
+		"01-hot-standby":              {"orders-db": postgres("orders-db")},
+		"02-warm-standby":             {"orders-db": postgres("orders-db")},
+		"03-pilot-light/plain":        {"orders-db": postgres("orders-db")},
+		"03-pilot-light/autoscaled":   {"orders-db": postgres("orders-db")},
+		"04-active-active/stateless":  {},
+		"04-active-active/leaderless": {"orders-cassandra": {"kubedb.com", "Cassandra", "db", "orders-cassandra"}},
+		"05-mutual-dr":                {"orders-db": postgres("orders-db"), "ledger-db": postgres("ledger-db")},
+	}
+)
+
+// dataTierGroups are the FailoverGroups of a unit that no CattleSet's group is.
+func (u *designUnit) dataTierGroups() []string {
+	app := map[string]bool{}
+	for _, p := range u.policies {
+		if g := groupNameFor(p); g != "" {
+			app[g] = true
+		}
+	}
+	var out []string
+	for _, g := range u.groups {
+		if !app[g.Name] {
+			out = append(out, g.Name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// hubObjects are the objects of a unit as the hub's API server would hold them,
+// with every CattleSet defaulted by the webhook. The data tiers report their members
+// and sit on activeDC (empty: no report yet).
+func (u *designUnit) hubObjects(t *testing.T, activeDC string) []client.Object {
+	t.Helper()
+	var objs []client.Object
+	fixtures := designTiers[u.name]
+	for _, g := range u.groups {
+		g = g.DeepCopy()
+		if fx, ok := fixtures[g.Name]; ok {
+			g.Status = petsetapi.FailoverGroupStatus{ActiveDC: activeDC, Phase: petsetapi.FailoverGroupPhaseSteady, Members: []petsetapi.FailoverGroupMember{{
+				APIGroup: fx.apiGroup, Kind: fx.kind, Namespace: fx.namespace, Name: fx.name, DC: activeDC, Ready: true,
+			}}}
+		}
+		objs = append(objs, g)
+	}
+	for _, p := range u.policies {
+		objs = append(objs, p.DeepCopy())
+	}
+	for _, o := range u.others {
+		objs = append(objs, o.DeepCopyObject().(client.Object))
+	}
+	for _, h := range u.herds {
+		h = h.DeepCopy()
+		h.Generation = 1
+		(&webhook.CattleSetCustomWebhook{}).Default(context.Background(), h) //nolint:errcheck // Default only fails on a wrong type
+		objs = append(objs, h)
+	}
+	return objs
+}
+
+func allowAll(context.Context, authenticationv1.UserInfo, string, string, string, string) (bool, error) {
+	return true, nil
+}
+
+// TestDesignManifestsPassTheWebhook defaults and validates every CattleSet of every
+// design manifest with the real webhook, against a hub holding the rest of the
+// manifests. A manifest the webhook would refuse, or warn about, fails here.
+func TestDesignManifestsPassTheWebhook(t *testing.T) {
+	units := loadDesign(t)
+	for _, u := range sortedUnits(units) {
+		t.Run(u.name, func(t *testing.T) {
+			objs := u.hubObjects(t, "dc-a")
+			c := fake.NewClientBuilder().WithScheme(harnessScheme(t)).WithObjects(objs...).Build()
+			wh := &webhook.CattleSetCustomWebhook{DefaultClient: c, Access: allowAll}
+			for _, h := range u.herds {
+				cs := &api.CattleSet{}
+				if err := c.Get(context.Background(), client.ObjectKeyFromObject(h), cs); err != nil {
+					t.Fatal(err)
+				}
+				warnings, err := wh.ValidateCreate(context.Background(), cs)
+				if err != nil {
+					t.Errorf("%s/%s is refused: %v", cs.Namespace, cs.Name, err)
+				}
+				if len(warnings) > 0 {
+					t.Errorf("%s/%s draws warnings: %v", cs.Namespace, cs.Name, warnings)
+				}
+				// Defaulting is idempotent: a second pass changes nothing.
+				again := cs.DeepCopy()
+				_ = wh.Default(context.Background(), again)
+				if !equalSpec(cs, again) {
+					t.Errorf("%s/%s: defaulting is not idempotent", cs.Namespace, cs.Name)
+				}
+				if cs.Spec.Topology == nil || cs.Spec.Topology.StandbyReplicas == nil || cs.Spec.RolloutOrder == "" {
+					t.Errorf("%s/%s was not defaulted: %+v", cs.Namespace, cs.Name, cs.Spec.Topology)
+				}
+			}
+		})
+	}
+}
+
+func equalSpec(a, b *api.CattleSet) bool {
+	x, _ := sigsyaml.Marshal(a.Spec)
+	y, _ := sigsyaml.Marshal(b.Spec)
+	return bytes.Equal(x, y)
+}
+
+// The webhook is not decoration: the combinations the documents warn against are
+// refused.
+func TestDesignWebhookRefusesWhatTheDocumentsWarnAgainst(t *testing.T) {
+	units := loadDesign(t)
+	hot := units["01-hot-standby"]
+	cases := map[string]func(cs *api.CattleSet){
+		"active-active over a single-writer database": func(cs *api.CattleSet) { cs.Spec.Topology.Mode = api.CattleModeActiveActive },
+		"the gate's admission label in the pod template": func(cs *api.CattleSet) {
+			cs.Spec.Template.Labels[api.AdmittedSelectorKey] = api.AdmittedSelectorValue
+		},
+		"the removed gates field": func(cs *api.CattleSet) { cs.Spec.Gates = &api.CattleGates{} },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			objs := hot.hubObjects(t, "dc-a")
+			c := fake.NewClientBuilder().WithScheme(harnessScheme(t)).WithObjects(objs...).Build()
+			wh := &webhook.CattleSetCustomWebhook{DefaultClient: c, Access: allowAll}
+			cs := hot.herds[0].DeepCopy()
+			cs.Generation = 1
+			_ = wh.Default(context.Background(), cs)
+			mutate(cs)
+			if _, err := wh.ValidateCreate(context.Background(), cs); err == nil {
+				t.Fatal("the webhook accepted it")
+			}
+		})
+	}
+}
+
+// TestDesignDocsEmbedTheManifests keeps the prose and the files from drifting: a
+// fenced block that follows a "<!-- manifest: REL -->" marker must equal the file,
+// and every manifest file must be embedded by some document.
+func TestDesignDocsEmbedTheManifests(t *testing.T) {
+	docs, err := filepath.Glob(designDir + "/*.md")
+	if err != nil || len(docs) < 6 {
+		t.Fatalf("found %d documents under %s (%v), want the README and five architectures", len(docs), designDir, err)
+	}
+	const marker = "<!-- manifest: "
+	embedded := map[string]bool{}
+	for _, doc := range docs {
+		raw, err := os.ReadFile(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "\u2014") {
+			t.Errorf("%s contains an em-dash", doc)
+		}
+		rest := string(raw)
+		for {
+			i := strings.Index(rest, marker)
+			if i < 0 {
+				break
+			}
+			rest = rest[i+len(marker):]
+			j := strings.Index(rest, " -->")
+			rel := rest[:j]
+			rest = rest[j+len(" -->"):]
+			const open = "\n```yaml\n"
+			if !strings.HasPrefix(rest, open) {
+				t.Fatalf("%s: the marker for %s is not followed by a yaml fence", doc, rel)
+			}
+			rest = rest[len(open):]
+			k := strings.Index(rest, "\n```")
+			block := rest[:k] + "\n"
+			rest = rest[k:]
+			want, err := os.ReadFile(filepath.Join(designManifestsDir, rel))
+			if err != nil {
+				t.Fatalf("%s embeds %s: %v", doc, rel, err)
+			}
+			if block != string(want) {
+				t.Errorf("%s: the block for %s differs from the file; regenerate the document", doc, rel)
+			}
+			embedded[rel] = true
+		}
+	}
+	for _, u := range loadDesign(t) {
+		for _, f := range u.files {
+			rel, _ := filepath.Rel(designManifestsDir, f)
+			if !embedded[rel] {
+				t.Errorf("%s is not embedded in any document", rel)
+			}
+		}
+	}
+}
