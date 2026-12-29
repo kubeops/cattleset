@@ -18,6 +18,8 @@ package cattleset
 
 import (
 	"encoding/json"
+	"fmt"
+	"time"
 
 	api "kubeops.dev/cattleset/apis/apps/v1"
 
@@ -203,6 +205,84 @@ func trafficPort(cs *api.CattleSet) int32 {
 		return t.Ports[0].Port
 	}
 	return 80
+}
+
+// Istio looks a DestinationRule up by the host a caller uses: first in the caller's
+// namespace, then in the Service's, then in the mesh's root namespace. With the default
+// exportTo (every namespace) a rule in the herd's namespace therefore covers callers in
+// other namespaces too, unless a caller's namespace has a rule of its own for the host.
+const (
+	istioNetworkingVersion = "networking.istio.io/v1"
+	defaultOutlierInterval = time.Second
+	defaultOutlierEjection = 30 * time.Second
+	// defaultOutlierConnectTimeout: see CattleOutlierDetection.ConnectTimeout.
+	defaultOutlierConnectTimeout = time.Second
+)
+
+// renderDestinationRule renders the per site DestinationRule of a herd on an Istio
+// multicluster mesh, in the herd's namespace: outlier detection on the herd's Service
+// host. Without it a caller keeps sending to the endpoints of a Member that is gone,
+// because istiod cannot learn that a remote cluster stopped (design/06-istio.md,
+// measured: about one request in three failed until the end of the run).
+func renderDestinationRule(cs *api.CattleSet) *unstructured.Unstructured {
+	t := cs.Spec.Traffic
+	if t == nil || t.Network == nil || t.Network.Type != api.NetworkTypeIstio || t.ServiceName == "" {
+		return nil
+	}
+	var od *api.CattleOutlierDetection
+	if t.Network.Istio != nil {
+		od = t.Network.Istio.OutlierDetection
+	}
+	if od != nil && od.Disabled {
+		return nil
+	}
+	if od == nil {
+		od = &api.CattleOutlierDetection{}
+	}
+	interval, eject := defaultOutlierInterval, defaultOutlierEjection
+	if od.Interval != nil {
+		interval = od.Interval.Duration
+	}
+	if od.BaseEjectionTime != nil {
+		eject = od.BaseEjectionTime.Duration
+	}
+	gw := int64(1)
+	if od.ConsecutiveGatewayErrors != nil {
+		gw = int64(*od.ConsecutiveGatewayErrors)
+	}
+	// Both counters are on by default, as measured: a caller that sends to a Member that
+	// is gone gets connection timeouts, which Envoy counts under consecutive 5xx and not
+	// under gateway errors, so gateway errors alone left one request in three failing
+	// until the end of the run (design/06-istio.md).
+	fiveXX := int64(1)
+	if od.Consecutive5xxErrors != nil {
+		fiveXX = int64(*od.Consecutive5xxErrors)
+	}
+	detect := map[string]any{
+		"consecutive5xxErrors":     fiveXX,
+		"consecutiveGatewayErrors": gw,
+		"interval":                 interval.String(),
+		"baseEjectionTime":         eject.String(),
+	}
+	if od.MaxEjectionPercent != nil {
+		detect["maxEjectionPercent"] = int64(*od.MaxEjectionPercent)
+	}
+	u := &unstructured.Unstructured{}
+	u.SetAPIVersion(istioNetworkingVersion)
+	u.SetKind("DestinationRule")
+	u.SetName(t.ServiceName)
+	u.SetNamespace(cs.Namespace)
+	u.SetLabels(renderedLabels(cs, nil))
+	_ = unstructured.SetNestedField(u.Object, fmt.Sprintf("%s.%s.svc.cluster.local", t.ServiceName, cs.Namespace), "spec", "host")
+	_ = unstructured.SetNestedSlice(u.Object, []any{"*"}, "spec", "exportTo")
+	_ = unstructured.SetNestedMap(u.Object, detect, "spec", "trafficPolicy", "outlierDetection")
+	// The connect timeout is part of detection, not tuning: see CattleOutlierDetection.
+	connect := defaultOutlierConnectTimeout
+	if od.ConnectTimeout != nil {
+		connect = od.ConnectTimeout.Duration
+	}
+	_ = unstructured.SetNestedField(u.Object, connect.String(), "spec", "trafficPolicy", "connectionPool", "tcp", "connectTimeout")
+	return u
 }
 
 func trafficWorkName(cs *api.CattleSet) string { return manifestWorkName(cs) + "-traffic" }

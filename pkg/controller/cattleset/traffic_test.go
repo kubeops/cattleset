@@ -18,11 +18,13 @@ package cattleset
 
 import (
 	"testing"
+	"time"
 
 	api "kubeops.dev/cattleset/apis/apps/v1"
 
 	"github.com/google/go-cmp/cmp"
 	core "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
 	apiworkv1 "open-cluster-management.io/api/work/v1"
@@ -182,5 +184,83 @@ func TestLegacyGslbIsCarriedUntilK8gbReportsItMigrated(t *testing.T) {
 	mw2, _ := buildTrafficManifestWork(cs, "dc-a", []client.Object{canonical})
 	if carried, _ := legacyGslbCarried(mw2); carried {
 		t.Fatal("canonical-only work read as carrying a legacy Gslb")
+	}
+}
+
+func istioHerd() *api.CattleSet {
+	cs := trafficHerd()
+	cs.Spec.Traffic.Network = &api.CattleNetwork{Type: api.NetworkTypeIstio}
+	return cs
+}
+
+// The rule is the one measured in design/06-istio.md, in the herd's namespace, so that a
+// caller elsewhere finds it (Istio looks in the caller's namespace, then the Service's).
+func TestRenderDestinationRuleIsTheMeasuredOutlierDetection(t *testing.T) {
+	cs := istioHerd()
+	dr := renderDestinationRule(cs)
+	if dr == nil {
+		t.Fatal("no DestinationRule for an Istio herd")
+	}
+	if dr.GetAPIVersion() != "networking.istio.io/v1" || dr.GetKind() != "DestinationRule" || dr.GetNamespace() != cs.Namespace {
+		t.Fatalf("%s %s in %s", dr.GetAPIVersion(), dr.GetKind(), dr.GetNamespace())
+	}
+	host, _, _ := unstructured.NestedString(dr.Object, "spec", "host")
+	if host != "orders-api."+cs.Namespace+".svc.cluster.local" {
+		t.Errorf("host = %s", host)
+	}
+	export, _, _ := unstructured.NestedStringSlice(dr.Object, "spec", "exportTo")
+	if len(export) != 1 || export[0] != "*" {
+		t.Errorf("exportTo = %v, want every namespace", export)
+	}
+	od, _, _ := unstructured.NestedMap(dr.Object, "spec", "trafficPolicy", "outlierDetection")
+	want := map[string]any{"consecutive5xxErrors": int64(1), "consecutiveGatewayErrors": int64(1), "interval": "1s", "baseEjectionTime": "30s"}
+	if diff := cmp.Diff(want, od); diff != "" {
+		t.Errorf("outlierDetection (-want +got):\n%s", diff)
+	}
+
+	// The connect timeout is 1s, not Istio's 10s: a caller that gives up sooner than the
+	// connect timeout never reports the failure, so the dead endpoint is never ejected.
+	if ct, _, _ := unstructured.NestedString(dr.Object, "spec", "trafficPolicy", "connectionPool", "tcp", "connectTimeout"); ct != "1s" {
+		t.Errorf("connectTimeout = %q, want 1s", ct)
+	}
+
+	// Tuned, and disabled.
+	five := int32(5)
+	cs.Spec.Traffic.Network.Istio = &api.CattleIstio{OutlierDetection: &api.CattleOutlierDetection{
+		Consecutive5xxErrors: &five, MaxEjectionPercent: ptr.To[int32](100),
+		ConnectTimeout: &metav1.Duration{Duration: 3 * time.Second}, Interval: &metav1.Duration{Duration: 2 * time.Second}, BaseEjectionTime: &metav1.Duration{Duration: time.Minute},
+	}}
+	od, _, _ = unstructured.NestedMap(renderDestinationRule(cs).Object, "spec", "trafficPolicy", "outlierDetection")
+	if ct, _, _ := unstructured.NestedString(renderDestinationRule(cs).Object, "spec", "trafficPolicy", "connectionPool", "tcp", "connectTimeout"); ct != "3s" {
+		t.Errorf("tuned connectTimeout = %q, want 3s", ct)
+	}
+	if od["consecutive5xxErrors"] != int64(5) || od["maxEjectionPercent"] != int64(100) || od["interval"] != "2s" || od["baseEjectionTime"] != "1m0s" {
+		t.Errorf("tuned outlierDetection = %v", od)
+	}
+	cs.Spec.Traffic.Network.Istio.OutlierDetection.Disabled = true
+	if renderDestinationRule(cs) != nil {
+		t.Error("a disabled rule must not be rendered")
+	}
+}
+
+// Existing objects, and any other network type, render nothing Istio specific.
+func TestNoDestinationRuleWithoutTheIstioNetwork(t *testing.T) {
+	cs := trafficHerd()
+	if renderDestinationRule(cs) != nil {
+		t.Error("a herd without traffic.network rendered a DestinationRule")
+	}
+	cs.Spec.Traffic.Network = &api.CattleNetwork{Type: api.NetworkTypeNone}
+	if renderDestinationRule(cs) != nil {
+		t.Error("network None rendered a DestinationRule")
+	}
+}
+
+// The pod template is the user's: the controller must not add the sidecar label, which
+// would change the template without changing its revision and restart every site at once.
+func TestIstioNetworkDoesNotTouchThePodTemplate(t *testing.T) {
+	plain := trafficHerd()
+	mesh := istioHerd()
+	if revisionHash(plain.Spec.Template) != revisionHash(mesh.Spec.Template) {
+		t.Fatal("the network type changed the pod template")
 	}
 }

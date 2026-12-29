@@ -199,8 +199,24 @@ func validateTraffic(cs *api.CattleSet, spec *field.Path) field.ErrorList {
 		errs = append(errs, field.Required(p.Child("httpRoute"),
 			"traffic.gslb needs traffic.httpRoute: the Gslb points at the HTTPRoute with spec.resourceRef and embeds no ingress"))
 	}
-	if t.Network != nil && t.Network.Type != "" && t.Network.Type != "None" {
-		errs = append(errs, field.NotSupported(p.Child("network", "type"), t.Network.Type, []string{"None"}))
+	errs = append(errs, validateNetwork(t.Network, p.Child("network"))...)
+	return errs
+}
+
+// validateNetwork keeps the settings of one network type out of any other: an Istio
+// setting under a herd that steers with something else would be silently ignored.
+func validateNetwork(n *api.CattleNetwork, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	if n == nil {
+		return errs
+	}
+	switch n.Type {
+	case "", api.NetworkTypeNone, api.NetworkTypeIstio:
+	default:
+		errs = append(errs, field.NotSupported(p.Child("type"), n.Type, []string{api.NetworkTypeNone, api.NetworkTypeIstio}))
+	}
+	if n.Istio != nil && n.Type != api.NetworkTypeIstio {
+		errs = append(errs, field.Forbidden(p.Child("istio"), "istio is only allowed when type is Istio"))
 	}
 	return errs
 }
@@ -516,6 +532,7 @@ func WarnCattleSet(cs *api.CattleSet, refs resolvedRefs, arbiterHub bool) []stri
 			warns = append(warns, "topology.standbyCanary has no effect unless standbyReplicas is 0: a standby with pods already proves the new template before the serving site takes it")
 		}
 	}
+	warns = append(warns, warnNetwork(cs)...)
 	listed := map[string]bool{}
 	for _, r := range cs.Spec.SyncResources {
 		listed[r.Kind+"/"+r.Name] = true
@@ -678,4 +695,20 @@ func selectorEqual(a, b *metav1.LabelSelector) bool {
 		}
 	}
 	return true
+}
+
+// warnNetwork says what CattleSet cannot do for a mesh: it does not own the namespaces
+// of the pods' neighbours, so it can only name what must be true there.
+func warnNetwork(cs *api.CattleSet) []string {
+	t := cs.Spec.Traffic
+	if t == nil || t.Network == nil || t.Network.Type != api.NetworkTypeIstio {
+		return nil
+	}
+	var warns []string
+	l := cs.Spec.Template.Labels
+	if l["sidecar.istio.io/inject"] == "" && l["istio.io/rev"] == "" && l["istio.io/dataplane-mode"] == "" {
+		warns = append(warns, "traffic.network.type Istio: the pod template carries none of sidecar.istio.io/inject, istio.io/rev or istio.io/dataplane-mode. CattleSet does not inject the sidecar (a label it added would change the template outside the rollout order), so the namespace must be injected, or the label put in spec.template")
+	}
+	warns = append(warns, "traffic.network.type Istio: the database must stay outside the mesh (its namespace not injected) or its host must be cluster-local in the mesh config (serviceSettings clusterLocal). CattleSet does not own that namespace and cannot check it; otherwise a standby application can write to the primary of the other Member")
+	return warns
 }

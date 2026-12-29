@@ -111,9 +111,11 @@ kill_run() {
     clients_start "$name" 150
     t0=$(ms)
     sleep 15
-    docker stop "${PFX}dc-a-control-plane" >/dev/null
+    # KILL_CMD=pause freezes the node instead: its network stays up and nothing answers, as
+    # with a hung machine, so a BGP session is not closed and only its hold timer notices.
+    docker "${KILL_CMD:-stop}" "${PFX}dc-a-control-plane" >/dev/null
     tk=$(ms)
-    echo "dc-a node container stopped at +$((tk - t0)) ms"
+    echo "dc-a node container ${KILL_CMD:-stop} returned at +$((tk - t0)) ms"
     sleep "$detect"
     tm=$(ms)
     "$ML/drc.sh" move dc-b >"$OUT/$name-move.txt" 2>&1 || true
@@ -130,7 +132,7 @@ kill_run() {
 
 kill_restore() {
     log "bring dc-a back and fail back under load"
-    docker start "${PFX}dc-a-control-plane" >/dev/null
+    if [[ ${KILL_CMD:-stop} == pause ]]; then docker unpause "${PFX}dc-a-control-plane" >/dev/null; else docker start "${PFX}dc-a-control-plane" >/dev/null; fi
     local t=$SECONDS
     until k dc-a --request-timeout=3s get --raw /readyz >/dev/null 2>&1; do sleep 2; done
     echo "dc-a API server ready after $((SECONDS - t)) s"

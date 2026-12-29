@@ -26,21 +26,24 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 cd "$ISTIO_DIR"
 
-declare -A CLUSTER=([dc - a]=cluster1 [dc - b]=cluster2) NETWORK=([dc - a]=network1 [dc - b]=network2)
+# Functions, not associative arrays: shfmt rewrites the key dc-a in an array literal into the
+# arithmetic dc - a, and the lookup then finds nothing.
+cluster_of() { case $1 in dc-a) echo cluster1 ;; dc-b) echo cluster2 ;; esac }
+network_of() { case $1 in dc-a) echo network1 ;; dc-b) echo network2 ;; esac }
 
 log "shared root CA and a cacerts secret per cluster"
 mkdir -p "$LAB/certs" && cd "$LAB/certs"
 if [[ ! -f root-cert.pem ]]; then
     make -f "$ISTIO_DIR/tools/certs/Makefile.selfsigned.mk" root-ca >/dev/null
-    for dc in "${DCS[@]}"; do make -f "$ISTIO_DIR/tools/certs/Makefile.selfsigned.mk" "${CLUSTER[$dc]}-cacerts" >/dev/null; done
+    for dc in "${DCS[@]}"; do make -f "$ISTIO_DIR/tools/certs/Makefile.selfsigned.mk" "$(cluster_of "$dc")-cacerts" >/dev/null; done
 fi
 for dc in "${DCS[@]}"; do
     k "$dc" get ns istio-system >/dev/null 2>&1 || k "$dc" create ns istio-system >/dev/null
-    k "$dc" label ns istio-system "topology.istio.io/network=${NETWORK[$dc]}" --overwrite >/dev/null
+    k "$dc" label ns istio-system "topology.istio.io/network=$(network_of "$dc")" --overwrite >/dev/null
     k "$dc" -n istio-system get secret cacerts >/dev/null 2>&1 ||
         k "$dc" -n istio-system create secret generic cacerts \
-            --from-file="${CLUSTER[$dc]}/ca-cert.pem" --from-file="${CLUSTER[$dc]}/ca-key.pem" \
-            --from-file="${CLUSTER[$dc]}/root-cert.pem" --from-file="${CLUSTER[$dc]}/cert-chain.pem" >/dev/null
+            --from-file="$(cluster_of "$dc")/ca-cert.pem" --from-file="$(cluster_of "$dc")/ca-key.pem" \
+            --from-file="$(cluster_of "$dc")/root-cert.pem" --from-file="$(cluster_of "$dc")/cert-chain.pem" >/dev/null
 done
 cd "$ISTIO_DIR"
 
@@ -53,8 +56,8 @@ spec:
   values:
     global:
       meshID: mesh1
-      multiCluster: {clusterName: ${CLUSTER[$dc]}}
-      network: ${NETWORK[$dc]}
+      multiCluster: {clusterName: $(cluster_of "$dc")}
+      network: $(network_of "$dc")
   components:
     pilot:
       k8s:
@@ -64,7 +67,7 @@ done
 
 log "east-west gateway in each cluster, and the services exposed through it"
 for dc in "${DCS[@]}"; do
-    samples/multicluster/gen-eastwest-gateway.sh --network "${NETWORK[$dc]}" |
+    samples/multicluster/gen-eastwest-gateway.sh --network "$(network_of "$dc")" |
         istioctl install -y --context "kind-${PFX}$dc" -f - >/dev/null
     k "$dc" apply -n istio-system -f samples/multicluster/expose-services.yaml >/dev/null
 done
@@ -77,7 +80,7 @@ for dc in "${DCS[@]}"; do
     other=dc-b
     [[ $dc == dc-b ]] && other=dc-a
     ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "${PFX}$dc-control-plane")
-    istioctl create-remote-secret --context "kind-${PFX}$dc" --name "${CLUSTER[$dc]}" --server "https://$ip:6443" |
+    istioctl create-remote-secret --context "kind-${PFX}$dc" --name "$(cluster_of "$dc")" --server "https://$ip:6443" |
         k "$other" apply -f - >/dev/null
 done
 for dc in "${DCS[@]}"; do

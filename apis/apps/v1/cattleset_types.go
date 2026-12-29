@@ -348,8 +348,8 @@ type CattleTraffic struct {
 	// +optional
 	HTTPRoute *CattleHTTPRoute `json:"httpRoute,omitempty"`
 
-	// Network reserves the steering substrate on top of endpoint admission.
-	// Placeholder: only None is accepted until the networking decision is made.
+	// Network selects the steering substrate on top of endpoint admission:
+	// None (the default) or Istio. Existing objects without it behave as before.
 	// +optional
 	Network *CattleNetwork `json:"network,omitempty"`
 
@@ -360,13 +360,94 @@ type CattleTraffic struct {
 	Signal bool `json:"signal,omitempty"`
 }
 
-// CattleNetwork is reserved. Do not implement until the owner decides.
+// The values of CattleNetwork.Type.
+const (
+	NetworkTypeNone  = "None"
+	NetworkTypeIstio = "Istio"
+)
+
+// CattleNetwork selects what steers traffic between clusters, on top of endpoint
+// admission (which always applies: a closed site's Service has no endpoints).
+// The settings of one type live in the field of that name and are rejected under
+// any other, so an Istio setting never reaches a herd that uses something else.
 type CattleNetwork struct {
-	// Type: None (default, endpoint admission only), Istio, Cilium. KubeSlice is
-	// intentionally not a value. Only None is accepted today.
-	// +kubebuilder:validation:Enum=None;Istio;Cilium
+	// Type: None (default, endpoint admission only) or Istio. KubeSlice is
+	// intentionally not a value.
+	// +kubebuilder:validation:Enum=None;Istio
 	// +optional
 	Type string `json:"type,omitempty"`
+
+	// Istio configures the Istio multicluster mesh the Members are joined in.
+	// Only with type Istio.
+	// +optional
+	Istio *CattleIstio `json:"istio,omitempty"`
+}
+
+// CattleIstio is what CattleSet renders for a herd on an Istio multicluster mesh:
+// a DestinationRule with outlier detection in every site, in the herd's namespace.
+// The mesh itself, the east-west gateways, the remote secrets, and the namespace of
+// the database are the platform's: see design/06-istio.md.
+//
+// The sidecar is not injected by CattleSet. A label added to the pod template by the
+// controller would change the template without changing its revision, and every site
+// would restart at once, outside the rollout order. Put sidecar.istio.io/inject (or
+// istio.io/rev) in spec.template yourself, so enabling the mesh is an ordinary,
+// sequenced rollout; the webhook warns when none of the labels is there.
+type CattleIstio struct {
+	// OutlierDetection shapes the per site DestinationRule. Without it a caller keeps
+	// sending to the endpoints of a Member that is gone: istiod cannot learn that a
+	// remote cluster stopped, so it keeps its last endpoints.
+	// +optional
+	OutlierDetection *CattleOutlierDetection `json:"outlierDetection,omitempty"`
+}
+
+// CattleOutlierDetection is the outlierDetection of the rendered DestinationRule.
+type CattleOutlierDetection struct {
+	// Disabled renders no DestinationRule, for a user who supplies their own.
+	// +optional
+	Disabled bool `json:"disabled,omitempty"`
+
+	// ConsecutiveGatewayErrors ejects an endpoint after this many connection
+	// failures, timeouts or 502, 503 and 504 answers in a row. Defaults to 1.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	ConsecutiveGatewayErrors *int32 `json:"consecutiveGatewayErrors,omitempty"`
+
+	// Consecutive5xxErrors ejects an endpoint after this many 5xx answers or connection
+	// timeouts in a row. Defaults to 1: a caller that sends to a Member that is gone gets
+	// timeouts, which Envoy counts here and not under gateway errors, so a larger value
+	// lets requests keep failing. The price is that one 500 from a pod ejects it for
+	// the ejection time (bounded by MaxEjectionPercent); raise it for an application
+	// that answers 500 by itself.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Consecutive5xxErrors *int32 `json:"consecutive5xxErrors,omitempty"`
+
+	// ConnectTimeout is how long a caller waits to connect to an endpoint. Defaults to 1s
+	// (Istio's is 10s). Measured: ejection needs a failure, and a caller whose own timeout
+	// is shorter than the connect timeout abandons the request before the connection fails,
+	// so a dead endpoint (a Member that is gone) is never ejected. With 10s a caller that
+	// timed out at 2s kept failing one request in three until the end of the run; with 1s the
+	// first failure ejects the endpoint. A site that takes longer than this to accept a TCP
+	// connection is not one to send traffic to.
+	// +optional
+	ConnectTimeout *metav1.Duration `json:"connectTimeout,omitempty"`
+
+	// Interval is the ejection sweep interval. Defaults to 1s.
+	// +optional
+	Interval *metav1.Duration `json:"interval,omitempty"`
+
+	// BaseEjectionTime is how long an endpoint is ejected the first time. Defaults to 30s.
+	// +optional
+	BaseEjectionTime *metav1.Duration `json:"baseEjectionTime,omitempty"`
+
+	// MaxEjectionPercent bounds the share of endpoints that may be ejected. Istio's
+	// default is 10, which can leave a caller on a dead Member when most of its
+	// endpoints are that Member's.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	// +optional
+	MaxEjectionPercent *int32 `json:"maxEjectionPercent,omitempty"`
 }
 
 type CattleGSLB struct {

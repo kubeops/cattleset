@@ -603,11 +603,21 @@ func TestValidateRules(t *testing.T) {
 			cs.Spec.Selector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: "tier", Operator: metav1.LabelSelectorOpExists}}
 			return cs
 		}, good, ""},
-		{"an Istio network is not implemented", func() *api.CattleSet {
+		{"an Istio network is accepted", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
 			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), Network: &api.CattleNetwork{Type: "Istio"}}
 			return cs
+		}, good, ""},
+		{"an unknown network type is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), Network: &api.CattleNetwork{Type: "Cilium"}}
+			return cs
 		}, good, "network.type"},
+		{"Istio settings under another type are rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), Network: &api.CattleNetwork{Istio: &api.CattleIstio{}}}
+			return cs
+		}, good, "istio is only allowed when type is Istio"},
 		{"a Gslb without an HTTPRoute is rejected", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
 			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), GSLB: &api.CattleGSLB{Host: "s.example.com"}}

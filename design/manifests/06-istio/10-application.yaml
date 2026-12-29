@@ -109,3 +109,7 @@ spec:
     serviceName: orders-api
     ports:
       - { name: http, port: 80, targetPort: http }
+    # CattleSet renders a DestinationRule with outlier detection for orders-api in the herd's
+    # namespace on every Member. Without it, the loss of a Member is not survived.
+    network:
+      type: Istio

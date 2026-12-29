@@ -704,7 +704,7 @@ func (v siteView) hubRevision() string {
 }
 
 // applyTrafficWork applies the site's optional traffic objects (HTTPRoute, k8gb
-// Gslb) in a ManifestWork of their own, or deletes it when there are none.
+// Gslb, Istio DestinationRule) in a ManifestWork of their own, or deletes it when there are none.
 //
 // They are kept out of the site's main ManifestWork on purpose: a site's health
 // is read from that work's Applied and Available conditions, and OCM reports
@@ -736,6 +736,9 @@ func (r *Reconciler) applyTrafficWork(ctx context.Context, cs *api.CattleSet, cl
 				objs = append(objs, legacyGslbFor(gslb))
 			}
 		}
+	}
+	if dr := renderDestinationRule(cs); dr != nil {
+		objs = append(objs, dr)
 	}
 	if len(objs) == 0 {
 		mw := &apiworkv1.ManifestWork{ObjectMeta: metav1.ObjectMeta{Namespace: cluster, Name: trafficWorkName(cs)}}

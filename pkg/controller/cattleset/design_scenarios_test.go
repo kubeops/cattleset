@@ -180,8 +180,12 @@ func runActivePassive(t *testing.T, tc apCase, hubCluster string) {
 	gslb := func(w *world, what string, h *herdRef, dc, primary string) {
 		w.t.Helper()
 		if tc.noGslb {
-			if len(w.trafficObjects(h, dc)) != 0 {
-				w.t.Errorf("%s: %s renders traffic objects %v, want none", what, dc, w.trafficObjects(h, dc))
+			// The one object a herd with no GSLB may render is the DestinationRule of
+			// traffic.network.type Istio, on every Member whoever is open.
+			objs := w.trafficObjects(h, dc)
+			delete(objs, "DestinationRule")
+			if len(objs) != 0 {
+				w.t.Errorf("%s: %s renders traffic objects %v, want none", what, dc, objs)
 			}
 			return
 		}

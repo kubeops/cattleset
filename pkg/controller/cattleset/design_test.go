@@ -262,8 +262,14 @@ func TestDesignManifestsPassTheWebhook(t *testing.T) {
 				if err != nil {
 					t.Errorf("%s/%s is refused: %v", cs.Namespace, cs.Name, err)
 				}
-				if len(warnings) > 0 {
-					t.Errorf("%s/%s draws warnings: %v", cs.Namespace, cs.Name, warnings)
+				for _, w := range warnings {
+					// The reminder that the database stays out of the mesh is the webhook
+					// doing its job for traffic.network.type Istio: not a defect of the manifest.
+					if cs.Spec.Traffic != nil && cs.Spec.Traffic.Network != nil && cs.Spec.Traffic.Network.Type == api.NetworkTypeIstio &&
+						strings.HasPrefix(w, "traffic.network.type Istio: the database must stay outside the mesh") {
+						continue
+					}
+					t.Errorf("%s/%s draws a warning: %v", cs.Namespace, cs.Name, w)
 				}
 				// Defaulting is idempotent: a second pass changes nothing.
 				again := cs.DeepCopy()
@@ -376,17 +382,16 @@ func TestDesignDocsEmbedTheManifests(t *testing.T) {
 // names the herd's Service.
 func TestDesignIstioMeshObjects(t *testing.T) {
 	u := loadDesign(t)["06-istio"]
-	if u == nil || len(u.mesh) != 3 {
-		t.Fatalf("06-istio: want a Gateway, a VirtualService and a DestinationRule, got %v", u)
+	if u == nil || len(u.mesh) != 2 {
+		t.Fatalf("06-istio: want a Gateway and a VirtualService, got %v", u)
 	}
 	host := "orders-api.orders.svc.cluster.local"
-	var outlier bool
 	for _, m := range u.mesh {
 		switch m.GetKind() {
 		case "DestinationRule":
-			h, _, _ := unstructured.NestedString(m.Object, "spec", "host")
-			n, found, _ := unstructured.NestedFloat64(m.Object, "spec", "trafficPolicy", "outlierDetection", "consecutive5xxErrors") // YAML numbers decode as float64
-			outlier = h == host && found && n >= 1
+			// CattleSet renders it (traffic.network.type Istio); a second one by hand would
+			// be two rules for one host, of which Istio merges only the first.
+			t.Errorf("the platform manifests carry a DestinationRule, CattleSet renders it")
 		case "VirtualService":
 			routes, _, _ := unstructured.NestedSlice(m.Object, "spec", "http")
 			if len(routes) != 1 || !strings.Contains(string(mustJSON(t, routes)), host) {
@@ -394,12 +399,20 @@ func TestDesignIstioMeshObjects(t *testing.T) {
 			}
 		}
 	}
-	if !outlier {
-		t.Errorf("no DestinationRule with outlier detection for %s", host)
+	// The herd asks for the rule, and its Service is what the mesh routes to.
+	h := u.herds[0]
+	if n := h.Spec.Traffic.Network; n == nil || n.Type != api.NetworkTypeIstio {
+		t.Errorf("06-istio: traffic.network.type must be Istio, the outlier detection of the measurements")
 	}
-	// The herd's Service is what the mesh routes to, so it must exist with that name.
-	if got := u.herds[0].Spec.Traffic.ServiceName; got != "orders-api" {
+	if got := h.Spec.Traffic.ServiceName; got != "orders-api" {
 		t.Errorf("traffic.serviceName = %s, the mesh objects route to orders-api", got)
+	}
+	dr := renderDestinationRule(h)
+	if dr == nil {
+		t.Fatalf("06-istio: no DestinationRule rendered")
+	}
+	if got, _, _ := unstructured.NestedString(dr.Object, "spec", "host"); got != host {
+		t.Errorf("the rendered DestinationRule is for %s, want %s", got, host)
 	}
 }
 

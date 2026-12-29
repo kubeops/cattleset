@@ -50,11 +50,11 @@ application's FailoverGroup `dependsOn` the database's, one gated Service per si
   with its own two labels only, so the sidecar is requested on the pod and does not depend on a namespace
   label (which a namespace label added by the platform team would also satisfy: see "Sidecar injection").
 - The Service keeps the port name `http` (Istio reads the protocol from it) and is a plain ClusterIP.
-- `traffic.network` stays `None` (the only value accepted). Nothing in the measurements below needed
-  CattleSet to render a mesh object: see "Is `traffic.network: Istio` worth it".
+- `traffic.network.type: Istio` makes CattleSet render one `DestinationRule` for the herd's Service, in the
+  herd's namespace on every Member, with outlier detection and a 1 s connect timeout (see "The rule CattleSet
+  renders"). Without it the loss of a Member is not survived.
 - No Gslb or HTTPRoute is rendered; the north-south path is an Istio ingress gateway in each Member, which
   is the platform team's object (`20-mesh.yaml`).
-- The platform team adds one `DestinationRule` with outlier detection (see "Losing a whole Member").
 - The database namespace is not injected, or the database host is made cluster-local.
 
 ### Manifests
@@ -187,6 +187,10 @@ spec:
     serviceName: orders-api
     ports:
       - { name: http, port: 80, targetPort: http }
+    # CattleSet renders a DestinationRule with outlier detection for orders-api in the herd's
+    # namespace on every Member. Without it, the loss of a Member is not survived.
+    network:
+      type: Istio
 ```
 
 <!-- manifest: 06-istio/20-mesh.yaml -->
@@ -195,6 +199,8 @@ spec:
 # not through a ManifestWork: a stock klusterlet may not apply Istio kinds). They are what the
 # measurements in design/06-istio.md ran with. The east-west gateway, the shared root CA and the
 # remote secrets are the Istio multicluster install itself and are not repeated here.
+# The DestinationRule with outlier detection is NOT here: traffic.network.type Istio makes
+# CattleSet render it in the herd's namespace on each Member (see 10-application.yaml).
 apiVersion: networking.istio.io/v1
 kind: Gateway
 metadata:
@@ -217,24 +223,6 @@ spec:
   http:
     - route:
         - destination: { host: orders-api.orders.svc.cluster.local, port: { number: 80 } }
----
-# Without this, a caller keeps sending to the endpoints of a Member that is gone: istiod
-# cannot learn that a remote cluster stopped, so it keeps its last endpoints. Create it in
-# the namespace of every caller of orders-api (the measurements ran it in the ingress
-# gateway's namespace and in the in-mesh client's).
-apiVersion: networking.istio.io/v1
-kind: DestinationRule
-metadata:
-  name: orders-outlier
-  namespace: istio-ingress
-spec:
-  host: orders-api.orders.svc.cluster.local
-  trafficPolicy:
-    outlierDetection:
-      consecutive5xxErrors: 1
-      consecutiveGatewayErrors: 1
-      interval: 1s
-      baseEjectionTime: 30s
 ```
 
 The mesh itself (shared root CA, `istiod` and an east-west gateway in each Member, the remote secrets,
@@ -259,6 +247,12 @@ the scripts in `hack/mesh-lab`, and is described next; the test cannot run Istio
 | Played | dr-controlplane (Leases, markers, FailoverGroup status, the order of a move) and the failure detector (a fixed 10 s wait). KubeDB is not used. `drc.sh` is the player |
 | Application | a CGI script that answers with the site (from the node name), the pod and the `serving` label, and can insert a row into `orders-db` naming the site that wrote it |
 | Callers | a request loop at 10 per second in each of four places: an in-mesh client pod in dc-a, one in dc-b, and curl from the host through each Member's ingress gateway. Each line records time, status, site and pod |
+
+The sections "The rule CattleSet renders" and the second row of the tables of the whole-Member loss were measured later, on a
+different lab (`hack/traffic-lab`): two kind clusters (`dc-a`, `dc-b`), the OCM hub and the CattleSet controller on `dc-b`
+(inotify limits of the host allow no third cluster; the OCM add-on and placement controllers were scaled to 0), Istio 1.32.2
+multi-primary as above, and the controller and gate agents built from this branch. dr-controlplane and the databases
+were played in the same way. Losing "a whole Member" there means stopping `dc-a`; losing `dc-b` with the hub was not tested.
 
 Reproduce with `hack/mesh-lab` (`README.md` there): `tools.sh`, `up.sh`, `drc.sh seed` and `start`, `istio.sh`,
 `istio-ingress.sh`, `clients.sh`, `app.sh 06-istio`, then `checks-istio.sh steady planned locality dbleak
@@ -311,6 +305,71 @@ gate did everything right.
 
 `dr-controlplane`'s own detection time is not in these figures; `docs/production-guide.md` has its measured
 database outages (75 to 88 s for a stopped VM).
+
+## The rule CattleSet renders
+
+`traffic.network.type: Istio` renders this object, through the same `<work>-traffic` ManifestWork that carries the
+HTTPRoute and the Gslb, so a Member whose Istio lacks the CRD, or whose work agent lacks the RBAC, reports the
+object as failed without making the site unhealthy (`deploy/spoke-work-agent-traffic.yaml` carries the rule for
+`networking.istio.io` `destinationrules`):
+
+```yaml
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata: { name: orders-api, namespace: orders }
+spec:
+  host: orders-api.orders.svc.cluster.local
+  exportTo: ["*"]
+  trafficPolicy:
+    connectionPool: { tcp: { connectTimeout: 1s } }
+    outlierDetection:
+      consecutive5xxErrors: 1
+      consecutiveGatewayErrors: 1
+      interval: 1s
+      baseEjectionTime: 30s
+```
+
+Every value can be changed under `traffic.network.istio.outlierDetection`, and `disabled: true` renders nothing for a
+user who supplies their own rule.
+
+**Does a rule in the herd's namespace reach callers in other namespaces?** Measured: yes. Istio looks a
+DestinationRule up in the caller's namespace, then the service's namespace, then the root namespace, and
+`exportTo: ["*"]` (also its default) makes it visible to all. With the rule only in `orders`, the sidecar of the
+in-mesh client (namespace `client`) and the ingress gateway (namespace `istio-ingress`), neither of which has a rule of its
+own, both showed the outlier detection and the connect timeout in their Envoy cluster for `orders-api`
+(`hack/traffic-lab/istio/run.sh rule`). A caller namespace that has its own rule for the host overrides this one
+(Istio does not merge them): that rule must carry the same outlier detection.
+
+**The connect timeout is part of the fix, not tuning.** With the rule as the earlier version of this document
+described it (outlier detection only), a whole-Member loss still left about one request in three failing until the end
+of the run. Envoy's sidecar statistics showed why: the endpoint that was the dead Member's east-west gateway
+stayed `healthy` while its connection failures grew. Istio's default connect timeout is 10 s, and the caller's own
+timeout (2 s here) abandons the request first, so the failure that would eject the endpoint is never reported.
+With a 1 s connect timeout the first failure ejects it. Same load, same kill:
+
+| 150 s run, dc-a node stopped at +15 s, caller in dc-b | requests | errors | errors after dc-b opened |
+|---|---|---|---|
+| no rule | 251 mesh, 250 ingress | 49 and 49 | about one request in three until the end |
+| rule, outlier detection only (consecutive 5xx and gateway errors 1) | 248 and 252 | 48 and 49 | the same |
+| rule, outlier detection and 1 s connect timeout (CattleSet's) | 330 and 331 | 11 and 11 | none after the first seconds |
+
+The remaining 10 or 11 errors fall in the gap of 21.4 s (the container stop, the played 10 s detection and about
+1 s of gate and mesh convergence), as in the first measurement below. A caller whose timeout is longer than 10 s would have
+ejected the endpoint with Istio's default; the 1 s connect timeout is what makes the ejection independent of the caller. The price is that a site
+that takes more than 1 s to accept a TCP connection is treated as failed: the field is `connectTimeout`.
+
+## The sidecar is the user's
+
+CattleSet does not add `sidecar.istio.io/inject` to the pod template (a label it added would change the template
+without a new revision, restarting every site at once, outside the rollout order). `traffic.network.type: Istio` with a
+template that has none of `sidecar.istio.io/inject`, `istio.io/rev` or `istio.io/dataplane-mode` draws an admission
+warning, since the namespace label is the platform's. The manifests above put the label in `spec.template`.
+
+## The database
+
+The webhook always warns for `traffic.network.type: Istio` that the database must stay outside the mesh or be
+cluster-local, because CattleSet does not own that namespace and cannot see its labels or the mesh configuration from
+the hub. It is the table under "The database path", unchanged.
 
 ## Planned switchover
 
@@ -398,16 +457,16 @@ It matters only where both sites serve: not measured with a CattleSet `ActiveAct
 
 ## Is `traffic.network: Istio` worth it
 
-On what was measured, **no**. Everything that has to be true is already true: the closed site has no endpoints
-and so the mesh offers none (0 answers from a closed site in every run), the pod label injects, and the database
-is protected by two mesh settings that belong to the platform. What mattered most (outlier detection, the
-cluster-local database host) is mesh policy about the callers and the database namespace, which CattleSet does not
-own and cannot render for namespaces it does not manage. It stays `None`.
+The first version of this document said no, because everything else was already true. The measurement above changed
+that: the object that makes a Member's loss survivable is a rule on the herd's own Service, with a value (the connect
+timeout) that is easy to miss, and CattleSet can render it in a namespace it owns. What it still does not own is the
+sidecar and the database namespace, so those stay warnings.
 
 ## Limits
 
-- **Outlier detection is mandatory** for surviving the loss of a Member (above). It must exist in the
-  namespace of every caller.
+- **Outlier detection with a short connect timeout is mandatory** for surviving the loss of a Member (above).
+  CattleSet renders it in the herd's namespace, which covers callers without a rule of their own; a caller
+  namespace with its own rule for the host must repeat it.
 - **The database must be outside the mesh or cluster-local**, otherwise a standby application writes to the
   primary of the other Member, which is the one thing the gate exists to prevent.
 - A request in flight at a switchover can get a 503 (1 or 2 of about 540 here). Retries in the callers, or an Istio
@@ -426,7 +485,8 @@ clusters with real OCM v1.4.0 and the CattleSet hub controller and gate agents; 
 in-mesh callers and ingress gateways of both Members, the east-west gateways' upstream hosts, planned switchover and
 failback under load, stopping and restarting a whole Member under load with and without outlier detection, the
 database path in three mesh configurations, locality settings on an ungated Service, sidecar injection through a
-pod label.
+pod label, and (with the CattleSet-rendered rule, on the controller built from this branch) the rule's reach into other
+namespaces, steady state, planned switchover and failback, and a whole-Member loss with and without the rule.
 
 **Not verified:** dr-controlplane and KubeDB (played; the databases are two independent instances); the real
 detection time; two CattleSets calling each other (the callers were plain clients standing for a tier); Gateway API
