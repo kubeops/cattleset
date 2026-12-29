@@ -60,7 +60,10 @@ use cattleset:old
 wait_for "dc-a: a legacy Gslb" 120 bash -c "kubectl --context kind-${PFX}dc-a -n orders get gslb.k8gb.absa.oss orders-api"
 wait_for "the name resolves to dc-a's Gateway" 120 bash -c "dig +short @172.31.0.54 $HOST | grep -q 172.31.255.10"
 echo "before the upgrade:"
-for dc in dc-a dc-b; do echo "  $dc"; gslbs "$dc"; done
+for dc in dc-a dc-b; do
+    echo "  $dc"
+    gslbs "$dc"
+done
 k dc-a -n orders get ingress 2>&1 | sed 's/^/  ingresses in dc-a: /'
 
 log "the upgrade, under a client that resolves $HOST on every request"
@@ -74,7 +77,10 @@ echo "controller replaced at +$(($(ms) - t0)) ms of the upgrade"
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
     sleep 5
     echo "+$((i * 5)) s after the controller moved:"
-    for dc in dc-a dc-b; do echo "  $dc"; gslbs "$dc"; done
+    for dc in dc-a dc-b; do
+        echo "  $dc"
+        gslbs "$dc"
+    done
 done
 wait "$CL" || true
 analyze "$OUT/migrate-resolving.txt" migrate-resolving 5

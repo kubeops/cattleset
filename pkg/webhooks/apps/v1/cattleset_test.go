@@ -615,8 +615,10 @@ func TestValidateRules(t *testing.T) {
 		}, good, "traffic.gslb needs traffic.httpRoute"},
 		{"a Gslb with an HTTPRoute is accepted", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
-			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), GSLB: &api.CattleGSLB{Host: "s.example.com"},
-				HTTPRoute: &api.CattleHTTPRoute{ParentRefs: []gwv1.ParentReference{{Name: "gw"}}}}
+			cs.Spec.Traffic = &api.CattleTraffic{
+				ServiceName: "s", Ports: httpPorts(), GSLB: &api.CattleGSLB{Host: "s.example.com"},
+				HTTPRoute: &api.CattleHTTPRoute{ParentRefs: []gwv1.ParentReference{{Name: "gw"}}},
+			}
 			return cs
 		}, good, ""},
 		{"network None is accepted", func() *api.CattleSet {

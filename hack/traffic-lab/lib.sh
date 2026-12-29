@@ -59,7 +59,7 @@ phase_steady() {
     loops_wait
     clients_report steady
     # The closed site's own pods must not have been asked anything.
-    echo "  application requests served by dc-b's pods during the run: $(( $(app_requests dc-b) - ${B0:-0} ))"
+    echo "  application requests served by dc-b's pods during the run: $(($(app_requests dc-b) - ${B0:-0}))"
 }
 
 # move_under_load NAME FROM TO: 60 s of load, the move at +15 s
@@ -78,7 +78,7 @@ move_under_load() {
     clients_report "$name"
     for f in "$OUT/$name"-*.txt; do
         [[ $f == *-move.txt || $f == *-extra* ]] && continue
-        echo "  $(basename "$f" .txt): last answer of $from at +$(( ($(last_answer "$f" "$HSITE$from") - t0) )) ms, first answer of $to at +$(( ($(first_answer "$f" "$HSITE$to" "$t0") - t0) )) ms"
+        echo "  $(basename "$f" .txt): last answer of $from at +$((($(last_answer "$f" "$HSITE$from") - t0))) ms, first answer of $to at +$((($(first_answer "$f" "$HSITE$to" "$t0") - t0))) ms"
         gaps "$f"
     done
     stop_watchers "$OUT/$name-extra-ep-$from.txt" "$OUT/$name-extra-ep-$to.txt"
@@ -122,7 +122,7 @@ kill_run() {
     clients_report "$name"
     for f in "$OUT/$name"-*.txt; do
         [[ $f == *-move.txt || $f == *-extra* ]] && continue
-        echo "  $(basename "$f" .txt): last answer of dc-a at +$(( ($(last_answer "$f" "${HSITE}dc-a") - t0) )) ms, first answer of dc-b after the stop at +$(( ($(first_answer "$f" "${HSITE}dc-b" "$tk") - t0) )) ms"
+        echo "  $(basename "$f" .txt): last answer of dc-a at +$((($(last_answer "$f" "${HSITE}dc-a") - t0))) ms, first answer of dc-b after the stop at +$((($(first_answer "$f" "${HSITE}dc-b" "$tk") - t0))) ms"
         gaps "$f"
         analyze "$f" "$(basename "$f" .txt) by 5 s" 5 | sed -n '/^  +/p'
     done
