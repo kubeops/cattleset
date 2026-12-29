@@ -52,6 +52,9 @@ type apCase struct {
 	steadyFloors, settledFloors map[string]int32
 	// podLag is how many steps dc-b needs to start the pods it is scaled up to.
 	podLag int
+	// noGslb is true for an architecture that steers traffic with something other than
+	// a Gslb (here the mesh), so none must be rendered.
+	noGslb bool
 	// cold is true when the standby has fewer pods than admission.minReadyReplicas,
 	// so the handoff has to wait for the scale-up.
 	cold bool
@@ -61,6 +64,11 @@ var apCases = []apCase{
 	{
 		unit:   "01-hot-standby",
 		steady: map[string]int32{"dc-a": 6, "dc-b": 6}, promoted: map[string]int32{"dc-a": 6, "dc-b": 6}, settled: map[string]int32{"dc-a": 6, "dc-b": 6},
+		steadyFloors: map[string]int32{"dc-a": -1, "dc-b": -1}, settledFloors: map[string]int32{"dc-a": -1, "dc-b": -1},
+	},
+	{
+		unit: "06-istio", noGslb: true,
+		steady: map[string]int32{"dc-a": 2, "dc-b": 2}, promoted: map[string]int32{"dc-a": 2, "dc-b": 2}, settled: map[string]int32{"dc-a": 2, "dc-b": 2},
 		steadyFloors: map[string]int32{"dc-a": -1, "dc-b": -1}, settledFloors: map[string]int32{"dc-a": -1, "dc-b": -1},
 	},
 	{
@@ -153,6 +161,16 @@ func TestDesignActivePassiveWithTheHubOnTheStandbyMember(t *testing.T) {
 }
 
 func runActivePassive(t *testing.T, tc apCase, hubCluster string) {
+	gslb := func(w *world, what string, h *herdRef, dc, primary string) {
+		w.t.Helper()
+		if tc.noGslb {
+			if len(w.trafficObjects(h, dc)) != 0 {
+				w.t.Errorf("%s: %s renders traffic objects %v, want none", what, dc, w.trafficObjects(h, dc))
+			}
+			return
+		}
+		w.requireGslb(what, h, dc, "failover", primary)
+	}
 	w := newWorld(t, tc.unit, "dc-a")
 	w.r.LocalClusterName = hubCluster
 	h := w.herds[0]
@@ -165,9 +183,9 @@ func runActivePassive(t *testing.T, tc apCase, hubCluster string) {
 	if got := w.cs(h).Status.DerivedMode; got != api.CattleModeActivePassive {
 		t.Errorf("derived mode = %s, want ActivePassive", got)
 	}
-	w.requireGslb("steady", h, "dc-a", "failover", "dc-a")
+	gslb(w, "steady", h, "dc-a", "dc-a")
 	w.dumpTraffic(h, "dc-a")
-	w.requireGslb("steady", h, "dc-b", "failover", "dc-a")
+	gslb(w, "steady", h, "dc-b", "dc-a")
 	if m := w.member(h); m == nil || m.DC != "dc-a" || !m.Ready {
 		t.Errorf("steady: the herd's member entry = %+v, want ready on dc-a", m)
 	}
@@ -207,7 +225,7 @@ func runActivePassive(t *testing.T, tc apCase, hubCluster string) {
 	w.requireServing("dc-b serving", h, "dc-b")
 	w.requireDesired("settled on dc-b", h, tc.settled)
 	w.requireFloors("settled on dc-b", h, tc.settledFloors)
-	w.requireGslb("settled on dc-b", h, "dc-b", "failover", "dc-b")
+	gslb(w, "settled on dc-b", h, "dc-b", "dc-b")
 	if m := w.member(h); m == nil || m.DC != "dc-b" || !m.Ready {
 		t.Errorf("settled: member = %+v", m)
 	}
@@ -227,7 +245,7 @@ func runActivePassive(t *testing.T, tc apCase, hubCluster string) {
 	w.requireServing("failed back", h, "dc-a")
 	w.requireDesired("failed back", h, tc.steady)
 	w.requireFloors("failed back", h, tc.steadyFloors)
-	w.requireGslb("failed back", h, "dc-b", "failover", "dc-a")
+	gslb(w, "failed back", h, "dc-b", "dc-a")
 }
 
 // plannedMove is a planned database switchover from one DC to the other and the

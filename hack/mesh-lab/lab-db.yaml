@@ -1,0 +1,49 @@
+# The database of one site, applied directly to each Member (KubeDB's job in production).
+# A real PostgreSQL 17 pod behind the Service orders-db. The two sites run two independent
+# instances (no replication: this lab judges where connections go, not replication); the
+# Service selects role=primary, so a site whose pod is labeled standby has a Service with
+# no ready endpoint, exactly what the gate reads. Every pod starts as standby, also after a
+# restart (a returning old primary must not resume as one); up.sh and drc.sh label the primary.
+# @NS_LABELS@ and @POD_LABELS@ are replaced by up.sh.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: db
+  labels: {@NS_LABELS@}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: orders-db-init, namespace: db}
+data:
+  init.sql: |
+    create table if not exists writes (id bigserial primary key, at timestamptz default now(), site text, pod text);
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: orders-db, namespace: db}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: orders-db}}
+  template:
+    metadata:
+      labels: {app: orders-db, role: standby@POD_LABELS@}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - {name: POSTGRES_PASSWORD, value: change-me}
+          ports: [{name: pg, containerPort: 5432}]
+          readinessProbe: {exec: {command: [pg_isready, -U, postgres]}, periodSeconds: 2}
+          volumeMounts:
+            - {name: init, mountPath: /docker-entrypoint-initdb.d}
+      volumes:
+        - {name: init, configMap: {name: orders-db-init}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: orders-db, namespace: db}
+spec:
+  selector: {app: orders-db, role: primary}
+  ports: [{name: pg, port: 5432, targetPort: pg}]

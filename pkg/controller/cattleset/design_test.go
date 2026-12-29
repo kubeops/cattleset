@@ -36,6 +36,7 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	yamlutil "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -60,7 +61,8 @@ type designUnit struct {
 	groups   []*petsetapi.FailoverGroup
 	policies []*petsetapi.PlacementPolicy
 	herds    []*api.CattleSet
-	others   []client.Object // Namespace, ConfigMap, Secret
+	others   []client.Object              // Namespace, ConfigMap, Secret
+	mesh     []*unstructured.Unstructured // the platform team's service mesh objects, checked against an allowlist
 	files    []string
 }
 
@@ -120,6 +122,15 @@ func loadDesign(t *testing.T) map[string]*designUnit {
 			case "v1 Secret":
 				o := &core.Secret{}
 				obj, u.others = o, append(u.others, o)
+			case "networking.istio.io/v1 DestinationRule", "networking.istio.io/v1 Gateway", "networking.istio.io/v1 VirtualService":
+				// Not CattleSet's and not rendered by it: they are the platform team's, so the
+				// harness only requires them to be well formed and to name what they route.
+				m := &unstructured.Unstructured{}
+				if err := sigsyaml.UnmarshalStrict(doc, &m.Object); err != nil {
+					t.Fatalf("%s: %s does not decode: %v", path, tm.Kind, err)
+				}
+				u.mesh = append(u.mesh, m)
+				continue
 			default:
 				t.Fatalf("%s: the design harness does not know %s %s; teach it, or the manifest is not what the document claims", path, tm.APIVersion, tm.Kind)
 			}
@@ -144,9 +155,9 @@ func loadDesign(t *testing.T) map[string]*designUnit {
 }
 
 // designWantUnits is the number of manifest directories the documents describe: the
-// five architectures, of which the pilot light and the active-active ones have two
+// six architectures, of which the pilot light and the active-active ones have two
 // variants each.
-const designWantUnits = 7
+const designWantUnits = 8
 
 func sortedUnits(units map[string]*designUnit) []*designUnit {
 	names := make([]string, 0, len(units))
@@ -174,6 +185,7 @@ var (
 	// designTiers maps unit name, then data-tier group, to the member that group reports.
 	designTiers = map[string]map[string]tierFixture{
 		"01-hot-standby":              {"orders-db": postgres("orders-db")},
+		"06-istio":                    {"orders-db": postgres("orders-db")},
 		"02-warm-standby":             {"orders-db": postgres("orders-db")},
 		"03-pilot-light/plain":        {"orders-db": postgres("orders-db")},
 		"03-pilot-light/autoscaled":   {"orders-db": postgres("orders-db")},
@@ -342,4 +354,47 @@ func TestDesignDocsEmbedTheManifests(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The Istio architecture depends on one platform-side object: a DestinationRule with outlier
+// detection for orders-api, without which a caller keeps sending to a Member that is gone
+// (design/06-istio.md, measured). The harness cannot run Istio, so it checks that the
+// manifest the document embeds still carries the setting, and that every mesh object
+// names the herd's Service.
+func TestDesignIstioMeshObjects(t *testing.T) {
+	u := loadDesign(t)["06-istio"]
+	if u == nil || len(u.mesh) != 3 {
+		t.Fatalf("06-istio: want a Gateway, a VirtualService and a DestinationRule, got %v", u)
+	}
+	host := "orders-api.orders.svc.cluster.local"
+	var outlier bool
+	for _, m := range u.mesh {
+		switch m.GetKind() {
+		case "DestinationRule":
+			h, _, _ := unstructured.NestedString(m.Object, "spec", "host")
+			n, found, _ := unstructured.NestedFloat64(m.Object, "spec", "trafficPolicy", "outlierDetection", "consecutive5xxErrors") // YAML numbers decode as float64
+			outlier = h == host && found && n >= 1
+		case "VirtualService":
+			routes, _, _ := unstructured.NestedSlice(m.Object, "spec", "http")
+			if len(routes) != 1 || !strings.Contains(string(mustJSON(t, routes)), host) {
+				t.Errorf("the VirtualService does not route to %s", host)
+			}
+		}
+	}
+	if !outlier {
+		t.Errorf("no DestinationRule with outlier detection for %s", host)
+	}
+	// The herd's Service is what the mesh routes to, so it must exist with that name.
+	if got := u.herds[0].Spec.Traffic.ServiceName; got != "orders-api" {
+		t.Errorf("traffic.serviceName = %s, the mesh objects route to orders-api", got)
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := sigsyaml.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

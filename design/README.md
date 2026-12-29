@@ -1,6 +1,6 @@
 # DC/DR reference architectures for CattleSet
 
-Five reference architectures for one application across **two Kubernetes clusters** (two Member
+Six reference architectures for one application across **two Kubernetes clusters** (two Member
 workload clusters, here `dc-a` and `dc-b`), with the manifests to deploy each and an executable check
 that the documents match the code.
 
@@ -11,6 +11,7 @@ that the documents match the code.
 | 3 | Active-passive, pilot light | none (`standbyReplicas: 0`) | single writer | one DC | the database, then a full start | [03](03-pilot-light.md) |
 | 4 | Active-active | both sites carry a share, survivor surges | none, or leaderless | both DCs | nothing (no failover step) | [04](04-active-active.md) |
 | 5 | Mutual DR | per application, as 1 to 3 | one per application | both DCs, different apps | per application | [05](05-mutual-dr.md) |
+| 6 | Active-passive over an Istio multicluster mesh | as 1 | single writer, kept out of the mesh | one DC, reachable from both through the mesh | the database | [06](06-istio.md) |
 
 ## How to choose
 
@@ -54,6 +55,8 @@ embedded in the documents verbatim (`TestDesignDocsEmbedTheManifests`).
 
 **Verified on real software:** the replica handling of a pilot-light promotion and of a rollout of a fresh site, on a real kind cluster with
 real OCM v1.4.0 (`go test -tags ocm`, see TEST.md); two herds sharing a synced object on real OCM v1.4.0.
+
+**Verified on real Istio:** architecture 6 was run on two kind clusters with Istio 1.32.2 multi-primary, real OCM v1.4.0 and the CattleSet hub controller and gate agents (build 07b3c45): who answers, planned switchover and failback under load, losing a whole Member, the database path, locality, injection. The figures are in [06](06-istio.md); the scripts are `hack/mesh-lab`.
 
 **Not verified:** the time a failover takes for architectures 2, 3, 4 and 5 (not measured); CPU-driven HPA scaling (needs metrics-server);
 dr-controlplane's behavior (the test plays it); an end-to-end run with k8gb and a real Gateway implementation; OCM main's fix for ignored fields (not in
