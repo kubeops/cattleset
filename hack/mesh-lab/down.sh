@@ -20,7 +20,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 "$HERE/drc.sh" stop 2>/dev/null || true
-for c in hub dc-a dc-b; do kind delete cluster --name "cattleset-$c" >/dev/null 2>&1 || true; done
+for c in "${CLUSTERS[@]}"; do kind delete cluster --name "${PFX}$c" >/dev/null 2>&1 || true; done
 rm -rf "$LAB/state"
 if [[ -n ${ALL:-} ]]; then
     docker network rm "$NET" >/dev/null 2>&1 || true

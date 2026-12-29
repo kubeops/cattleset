@@ -24,11 +24,11 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 for dc in "${DCS[@]}"; do
     k "$dc" get ns istio-ingress >/dev/null 2>&1 || k "$dc" create ns istio-ingress >/dev/null
     k "$dc" label ns istio-ingress istio-injection=enabled --overwrite >/dev/null
-    helm --kube-context "kind-cattleset-$dc" upgrade --install istio-ingress "$ISTIO_DIR/manifests/charts/gateway" -n istio-ingress \
+    helm --kube-context "kind-${PFX}$dc" upgrade --install istio-ingress "$ISTIO_DIR/manifests/charts/gateway" -n istio-ingress \
         --set resources.requests.cpu=50m --set resources.requests.memory=64Mi \
         --set autoscaling.enabled=false --set replicaCount=1 >/dev/null
     k "$dc" apply -f "$HERE/istio-ingress-routes.yaml" >/dev/null
     k "$dc" -n istio-ingress rollout status deploy/istio-ingress --timeout=180s >/dev/null
-    wait_for "$dc: ingress gateway has an address" 60 bash -c "[[ -n \$(kubectl --context kind-cattleset-$dc -n istio-ingress get svc istio-ingress -o jsonpath='{.status.loadBalancer.ingress[0].ip}') ]]"
+    wait_for "$dc: ingress gateway has an address" 60 bash -c "[[ -n \$(kubectl --context kind-${PFX}$dc -n istio-ingress get svc istio-ingress -o jsonpath='{.status.loadBalancer.ingress[0].ip}') ]]"
     echo "  $dc ingress: $(k "$dc" -n istio-ingress get svc istio-ingress -o jsonpath='{.status.loadBalancer.ingress[0].ip}')"
 done

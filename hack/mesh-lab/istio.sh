@@ -46,7 +46,7 @@ cd "$ISTIO_DIR"
 
 log "istiod in each cluster (small requests: the lab shares a laptop)"
 for dc in "${DCS[@]}"; do
-    istioctl install -y --context "kind-cattleset-$dc" -f - >/dev/null <<CFG
+    istioctl install -y --context "kind-${PFX}$dc" -f - >/dev/null <<CFG
 apiVersion: install.istio.io/v1alpha1
 kind: IstioOperator
 spec:
@@ -65,23 +65,23 @@ done
 log "east-west gateway in each cluster, and the services exposed through it"
 for dc in "${DCS[@]}"; do
     samples/multicluster/gen-eastwest-gateway.sh --network "${NETWORK[$dc]}" |
-        istioctl install -y --context "kind-cattleset-$dc" -f - >/dev/null
+        istioctl install -y --context "kind-${PFX}$dc" -f - >/dev/null
     k "$dc" apply -n istio-system -f samples/multicluster/expose-services.yaml >/dev/null
 done
 for dc in "${DCS[@]}"; do
-    wait_for "$dc: east-west gateway has an address" 120 bash -c "[[ -n \$(kubectl --context kind-cattleset-$dc -n istio-system get svc istio-eastwestgateway -o jsonpath='{.status.loadBalancer.ingress[0].ip}') ]]"
+    wait_for "$dc: east-west gateway has an address" 120 bash -c "[[ -n \$(kubectl --context kind-${PFX}$dc -n istio-system get svc istio-eastwestgateway -o jsonpath='{.status.loadBalancer.ingress[0].ip}') ]]"
 done
 
 log "remote secrets, both ways (the API servers are reached on the docker network)"
 for dc in "${DCS[@]}"; do
     other=dc-b
     [[ $dc == dc-b ]] && other=dc-a
-    ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "cattleset-$dc-control-plane")
-    istioctl create-remote-secret --context "kind-cattleset-$dc" --name "${CLUSTER[$dc]}" --server "https://$ip:6443" |
+    ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "${PFX}$dc-control-plane")
+    istioctl create-remote-secret --context "kind-${PFX}$dc" --name "${CLUSTER[$dc]}" --server "https://$ip:6443" |
         k "$other" apply -f - >/dev/null
 done
 for dc in "${DCS[@]}"; do
     k "$dc" -n istio-system rollout status deploy/istiod --timeout=180s >/dev/null
 done
-istioctl version --context kind-cattleset-dc-a 2>&1 | head -4
+istioctl version --context kind-${PFX}dc-a 2>&1 | head -4
 echo "istio is up"

@@ -17,16 +17,25 @@
 # Shared settings and helpers of the mesh lab (see README.md in this directory).
 # Source it; do not run it.
 
+# PFX, NET, SUBNET and LAB can be overridden by another lab that reuses these scripts
+# (hack/traffic-lab does), so that two labs never share a cluster or a network name.
+PFX=${PFX:-cattleset-}
 LAB=${LAB:-$HOME/cattleset-mesh-lab}
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 HERE=$ROOT/hack/mesh-lab
 export PATH=$LAB/bin:$PATH
 # A private kubeconfig: the lab never reads or writes the user's default one.
 export KUBECONFIG=$LAB/kubeconfig
-export KIND_EXPERIMENTAL_DOCKER_NETWORK=cattleset-mesh
-NET=cattleset-mesh
-SUBNET=172.30.0.0/16
-HUB=cattleset-hub
+NET=${NET:-cattleset-mesh}
+export KIND_EXPERIMENTAL_DOCKER_NETWORK=$NET
+SUBNET=${SUBNET:-172.30.0.0/16}
+# HUBDC=dc-b puts the OCM hub and the CattleSet controller on that Member instead of a
+# cluster of their own: the layout for a host that has the inotify limits for two kind
+# clusters only (hack/traffic-lab does).
+HUBDC=${HUBDC:-hub}
+HUB=${PFX}${HUBDC}
+CLUSTERS=(hub dc-a dc-b)
+[[ $HUBDC != hub ]] && CLUSTERS=(dc-a dc-b)
 DCS=(dc-a dc-b)
 NODE_IMAGE=${NODE_IMAGE:-kindest/node:v1.35.0}
 APP_IMAGE=orders-api:lab
@@ -42,7 +51,7 @@ kh() { kubectl --context "kind-$HUB" "$@"; }
 k() {
     local c=$1
     shift
-    kubectl --context "kind-cattleset-$c" "$@"
+    kubectl --context "kind-${PFX}$c" "$@"
 }
 log() { printf '\n=== %s\n' "$*"; }
 now_micro() { date -u +%Y-%m-%dT%H:%M:%S.%6NZ; }

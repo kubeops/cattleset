@@ -60,7 +60,7 @@ db_members() { # DC
     echo "[{\"apiGroup\":\"kubedb.com\",\"kind\":\"Postgres\",\"namespace\":\"db\",\"name\":\"$DB\",\"dc\":\"$1\",\"ready\":true,\"observedAt\":\"$(now_sec)\"}]"
 }
 
-alive() { kubectl --context "kind-cattleset-$1" --request-timeout=3s get --raw /readyz >/dev/null 2>&1; }
+alive() { kubectl --context "kind-${PFX}$1" --request-timeout=3s get --raw /readyz >/dev/null 2>&1; }
 
 marker() { # DC ACTIVE
     k "$1" --request-timeout=5s apply -f - >/dev/null 2>&1 <<CFG || true

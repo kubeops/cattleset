@@ -714,11 +714,28 @@ func (v siteView) hubRevision() string {
 // nothing ready or admitted there.
 func (r *Reconciler) applyTrafficWork(ctx context.Context, cs *api.CattleSet, cluster string, mode api.CattleMode, primaryDC string) error {
 	var objs []client.Object
+	if t := cs.Spec.Traffic; t != nil && t.GSLB != nil && t.HTTPRoute == nil {
+		// Herds admitted before the webhook required a route can still carry this.
+		// Nothing is rendered for the Gslb (k8gb has nothing to point at), and the
+		// herd says so rather than going quiet.
+		r.event(cs, core.EventTypeWarning, "GSLBNeedsHTTPRoute", "traffic.gslb needs traffic.httpRoute; no Gslb is rendered")
+	}
 	if hr := renderHTTPRoute(cs); hr != nil {
 		objs = append(objs, hr)
 	}
 	if gslb := renderGslb(cs, mode, primaryDC); gslb != nil {
 		objs = append(objs, gslb)
+		// A site that an earlier release gave a legacy-group Gslb keeps it, marked
+		// for k8gb's migration, until k8gb reports it migrated. Dropping it from the
+		// work earlier would delete it before the canonical object has taken over
+		// the host, and a k8gb without the new group would never migrate it, so the
+		// legacy object would stay for as long as that is true (the safe side).
+		live := &apiworkv1.ManifestWork{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: cluster, Name: trafficWorkName(cs)}, live); err == nil {
+			if carried, migrated := legacyGslbCarried(live); carried && !migrated {
+				objs = append(objs, legacyGslbFor(gslb))
+			}
+		}
 	}
 	if len(objs) == 0 {
 		mw := &apiworkv1.ManifestWork{ObjectMeta: metav1.ObjectMeta{Namespace: cluster, Name: trafficWorkName(cs)}}

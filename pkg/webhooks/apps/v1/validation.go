@@ -192,6 +192,13 @@ func validateTraffic(cs *api.CattleSet, spec *field.Path) field.ErrorList {
 		errs = append(errs, field.Forbidden(spec.Child("selector", "matchExpressions"),
 			"a CattleSet with traffic must select with matchLabels only: the Service selector cannot express matchExpressions"))
 	}
+	// k8gb reads the herd's HTTPRoute through spec.resourceRef; the Gslb no longer
+	// embeds an ingress (which made k8gb create an Ingress of its own), so a Gslb
+	// without a route has nothing to point at.
+	if t.GSLB != nil && t.HTTPRoute == nil {
+		errs = append(errs, field.Required(p.Child("httpRoute"),
+			"traffic.gslb needs traffic.httpRoute: the Gslb points at the HTTPRoute with spec.resourceRef and embeds no ingress"))
+	}
 	if t.Network != nil && t.Network.Type != "" && t.Network.Type != "None" {
 		errs = append(errs, field.NotSupported(p.Child("network", "type"), t.Network.Type, []string{"None"}))
 	}

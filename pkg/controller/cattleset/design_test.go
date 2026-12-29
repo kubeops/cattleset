@@ -63,6 +63,7 @@ type designUnit struct {
 	herds    []*api.CattleSet
 	others   []client.Object              // Namespace, ConfigMap, Secret
 	mesh     []*unstructured.Unstructured // the platform team's service mesh objects, checked against an allowlist
+	platform []*unstructured.Unstructured // the platform team's Gateway API objects, which the herd's HTTPRoute attaches to
 	files    []string
 }
 
@@ -131,6 +132,15 @@ func loadDesign(t *testing.T) map[string]*designUnit {
 				}
 				u.mesh = append(u.mesh, m)
 				continue
+			case "gateway.networking.k8s.io/v1 Gateway", "gateway.networking.k8s.io/v1 GatewayClass":
+				// The platform's, like the mesh objects: the harness checks they decode and that
+				// the herd's route names a Gateway that is there.
+				m := &unstructured.Unstructured{}
+				if err := sigsyaml.UnmarshalStrict(doc, &m.Object); err != nil {
+					t.Fatalf("%s: %s does not decode: %v", path, tm.Kind, err)
+				}
+				u.platform = append(u.platform, m)
+				continue
 			default:
 				t.Fatalf("%s: the design harness does not know %s %s; teach it, or the manifest is not what the document claims", path, tm.APIVersion, tm.Kind)
 			}
@@ -157,7 +167,7 @@ func loadDesign(t *testing.T) map[string]*designUnit {
 // designWantUnits is the number of manifest directories the documents describe: the
 // six architectures, of which the pilot light and the active-active ones have two
 // variants each.
-const designWantUnits = 8
+const designWantUnits = 9
 
 func sortedUnits(units map[string]*designUnit) []*designUnit {
 	names := make([]string, 0, len(units))
@@ -186,6 +196,7 @@ var (
 	designTiers = map[string]map[string]tierFixture{
 		"01-hot-standby":              {"orders-db": postgres("orders-db")},
 		"06-istio":                    {"orders-db": postgres("orders-db")},
+		"08-k8gb-gslb":                {"orders-db": postgres("orders-db")},
 		"02-warm-standby":             {"orders-db": postgres("orders-db")},
 		"03-pilot-light/plain":        {"orders-db": postgres("orders-db")},
 		"03-pilot-light/autoscaled":   {"orders-db": postgres("orders-db")},
@@ -397,4 +408,36 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// The k8gb architecture depends on a Gateway the herd's HTTPRoute attaches to, which is the
+// platform team's. The harness cannot run a Gateway implementation or k8gb, so it checks
+// that the Gateway the document embeds is the one the route names, with a listener of the
+// name the route asks for, and that the Gslb the reconciler renders is the canonical one
+// that points at the route (a Gslb that embeds an ingress would make k8gb create one).
+func TestDesignK8gbGatewayIsTheOneTheRouteNames(t *testing.T) {
+	u := loadDesign(t)["08-k8gb-gslb"]
+	if u == nil || len(u.herds) != 1 {
+		t.Fatalf("08-k8gb-gslb: want one herd, got %v", u)
+	}
+	tr := u.herds[0].Spec.Traffic
+	if tr == nil || tr.GSLB == nil || tr.HTTPRoute == nil || len(tr.HTTPRoute.ParentRefs) != 1 {
+		t.Fatalf("08-k8gb-gslb: the herd needs a gslb and an httpRoute with one parentRef: %+v", tr)
+	}
+	ref := tr.HTTPRoute.ParentRefs[0]
+	var found bool
+	for _, m := range u.platform {
+		if m.GetKind() != "Gateway" || m.GetName() != string(ref.Name) || ref.Namespace == nil || m.GetNamespace() != string(*ref.Namespace) {
+			continue
+		}
+		listeners, _, _ := unstructured.NestedSlice(m.Object, "spec", "listeners")
+		for _, l := range listeners {
+			if n, _ := l.(map[string]any)["name"].(string); ref.SectionName != nil && n == string(*ref.SectionName) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no Gateway %v with the listener the route attaches to in the document's platform objects", ref)
+	}
 }

@@ -287,7 +287,7 @@ kill_run() {
     SRCS=dc-b loops "$name" 150
     t0=$(ms)
     sleep 15
-    docker stop "cattleset-dc-a-control-plane" >/dev/null
+    docker stop "${PFX}dc-a-control-plane" >/dev/null
     tk=$(ms)
     echo "dc-a node container stopped at +$((tk - t0)) ms"
     sleep "$detect"
@@ -302,11 +302,11 @@ kill_run() {
 
 kill_restore() {
     log "bring dc-a back and fail back under load"
-    docker start "cattleset-dc-a-control-plane" >/dev/null
+    docker start "${PFX}dc-a-control-plane" >/dev/null
     local t=$SECONDS
     until k dc-a --request-timeout=3s get --raw /readyz >/dev/null 2>&1; do sleep 2; done
     echo "dc-a API server ready after $((SECONDS - t)) s"
-    wait_for "dc-a: pods Running" 300 bash -c "[[ \$(kubectl --context kind-cattleset-dc-a get pods -A --no-headers | grep -vc -E 'Running|Completed') == 0 ]]" || true
+    wait_for "dc-a: pods Running" 300 bash -c "[[ \$(kubectl --context kind-${PFX}dc-a get pods -A --no-headers | grep -vc -E 'Running|Completed') == 0 ]]" || true
     wait_for "dc-a: ManagedCluster Available" 180 bash -c "kubectl --context kind-$HUB get managedcluster dc-a -o json | jq -e '[.status.conditions[]|select(.type==\"ManagedClusterConditionAvailable\" and .status==\"True\")]|length==1'" || true
     # a returning old primary must not resume as one (the database operator fences it)
     k dc-a -n db label pod -l app=orders-db role=standby --overwrite >/dev/null 2>&1 || true

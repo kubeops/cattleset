@@ -333,9 +333,11 @@ type CattleTraffic struct {
 	// +optional
 	Export bool `json:"export,omitempty"`
 
-	// GSLB, when set, has the controller maintain a k8gb Gslb per site:
-	// strategy failover with primaryGeoTag following the admitted site
-	// (ActivePassive), or roundRobin across healthy Members (ActiveActive).
+	// GSLB, when set, has the controller maintain a k8gb Gslb (k8gb.io/v1beta1)
+	// per site: strategy failover with primaryGeoTag following the admitted site
+	// (ActivePassive), or roundRobin across healthy Members (ActiveActive). The
+	// Gslb points at the herd's HTTPRoute with spec.resourceRef, so HTTPRoute is
+	// required with it (the webhook rejects a GSLB without one).
 	// +optional
 	GSLB *CattleGSLB `json:"gslb,omitempty"`
 

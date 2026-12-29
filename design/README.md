@@ -12,6 +12,7 @@ that the documents match the code.
 | 4 | Active-active | both sites carry a share, survivor surges | none, or leaderless | both DCs | nothing (no failover step) | [04](04-active-active.md) |
 | 5 | Mutual DR | per application, as 1 to 3 | one per application | both DCs, different apps | per application | [05](05-mutual-dr.md) |
 | 6 | Active-passive over an Istio multicluster mesh | as 1 | single writer, kept out of the mesh | one DC, reachable from both through the mesh | the database | [06](06-istio.md) |
+| 8 | Active-passive with k8gb GSLB and the Gateway API | as 1 | single writer | one DC, named by DNS | the database, then k8gb and the TTL | [08](08-k8gb-gslb.md) |
 
 ## How to choose
 
@@ -58,8 +59,10 @@ real OCM v1.4.0 (`go test -tags ocm`, see TEST.md); two herds sharing a synced o
 
 **Verified on real Istio:** architecture 6 was run on two kind clusters with Istio 1.32.2 multi-primary, real OCM v1.4.0 and the CattleSet hub controller and gate agents (build 07b3c45): who answers, planned switchover and failback under load, losing a whole Member, the database path, locality, injection. The figures are in [06](06-istio.md); the scripts are `hack/mesh-lab`.
 
+**Verified on real k8gb:** architecture 8 was run on two kind clusters with k8gb v1.1.0, Envoy Gateway v1.10.1, a real bind edge DNS and resolver, real OCM v1.4.0 and the CattleSet hub controller and gate agents: who answers, planned switchover and failback, losing a whole Member, and the upgrade of a legacy-group Gslb. The figures are in [08](08-k8gb-gslb.md); the scripts are `hack/traffic-lab`.
+
 **Not verified:** the time a failover takes for architectures 2, 3, 4 and 5 (not measured); CPU-driven HPA scaling (needs metrics-server);
-dr-controlplane's behavior (the test plays it); an end-to-end run with k8gb and a real Gateway implementation; OCM main's fix for ignored fields (not in
+dr-controlplane's behavior (the test plays it); OCM main's fix for ignored fields (not in
 a release as of OCM v1.4.0).
 
 ### Measured and not measured
@@ -81,13 +84,12 @@ Each has a regression test; the evidence is in the report that accompanies the c
 2. **A site's count was reset by the work agent** when the ignored field was dropped from the apply payload (released OCM agents strip ignored fields; upstream main overlays the live value but is not released). Real OCM v1.4.0: replicas fell 3 to 1 on a rollout. Fixed by creating the site with the Update strategy and switching to server-side apply with ignore only once the site has pods (so the count is already owned by the Update entry).
 3. **Adoption re-armed on every `ready < desired`** and snapped the incumbent to full replicas during scale-ups and DC returns when the hub controller sat on a Member. Fixed with a sticky `AdoptionComplete` condition.
 4. **Active-active surge was dropped as soon as the returning DC's health Lease was fresh.** Fixed: held until the returning site serves at its base share.
-5. **k8gb Gslb with an HTTPRoute** rendered an embedded `ingress` block that makes k8gb create an Ingress. Fixed: `spec.resourceRef` to the HTTPRoute.
+5. **k8gb Gslb with an HTTPRoute** rendered an embedded `ingress` block that makes k8gb create an Ingress. Fixed: `spec.resourceRef` to the HTTPRoute. Now the only rendering path: `traffic.gslb` requires `traffic.httpRoute`, the Gslb is `k8gb.io/v1beta1`, and a legacy `k8gb.absa.oss` object is handed over by k8gb's own migration ([08](08-k8gb-gslb.md)).
 6. **A pilot-light standby gave no canary protection in a rollout** (0 replicas converges trivially). Fixed, opt-in: `topology.standbyCanary` runs one closed replica of the new template in the standby and records `status.sites[].provenRevision` before the serving site takes it. Real OCM v1.4.0 and the real reconciler: success, a bad image stopping at the standby with `ProgressDeadlineExceeded` and recovering, a failover during the canary.
 7. **Deployments created by the previous controller lost their count at the first template change** (an SSA-created Deployment with `ignoreFields` on replicas is owned by the work agent's apply entry alone, which the next payload without the field releases; the API then defaults it to 1; observed 4 to 1 on v1.4.0). Fixed: a one-time ownership move for a live, autoscaled site, through a second server-side-apply manager (`work-agent-cattleset-claim`) that applies the live count and owns `spec.replicas` only. State is on the ManifestWork (`replicas-owner-uid`, `replicas-claim-since`), so a restart resumes it.
 
 ## Limits not fixed
 
-- CattleSet renders the legacy k8gb group `k8gb.absa.oss/v1beta1`. The k8gb chart serves it and the newer `k8gb.io`.
 - Two herds sharing a synced object: the `herd` label shows the last writer.
 
 ## Using the manifests

@@ -72,6 +72,11 @@ var apCases = []apCase{
 		steadyFloors: map[string]int32{"dc-a": -1, "dc-b": -1}, settledFloors: map[string]int32{"dc-a": -1, "dc-b": -1},
 	},
 	{
+		unit:   "08-k8gb-gslb",
+		steady: map[string]int32{"dc-a": 2, "dc-b": 2}, promoted: map[string]int32{"dc-a": 2, "dc-b": 2}, settled: map[string]int32{"dc-a": 2, "dc-b": 2},
+		steadyFloors: map[string]int32{"dc-a": -1, "dc-b": -1}, settledFloors: map[string]int32{"dc-a": -1, "dc-b": -1},
+	},
+	{
 		unit: "02-warm-standby", podLag: 2,
 		steady: map[string]int32{"dc-a": 6, "dc-b": 2}, promoted: map[string]int32{"dc-a": 6, "dc-b": 6}, settled: map[string]int32{"dc-a": 2, "dc-b": 6},
 		steadyFloors: map[string]int32{"dc-a": 6, "dc-b": 2}, settledFloors: map[string]int32{"dc-a": 2, "dc-b": 6},
@@ -137,6 +142,12 @@ func (w *world) requireGslb(what string, h *herdRef, dc, strategy, primary strin
 	}
 	if _, found, _ := unstructured.NestedMap(g, "spec", "resourceRef"); !found {
 		w.t.Errorf("%s: the Gslb in %s does not point at the HTTPRoute", what, dc)
+	}
+	if _, found, _ := unstructured.NestedMap(g, "spec", "ingress"); found {
+		w.t.Errorf("%s: the Gslb in %s embeds an ingress, which makes k8gb create an Ingress", what, dc)
+	}
+	if g["apiVersion"] != "k8gb.io/v1beta1" {
+		w.t.Errorf("%s: the Gslb in %s is %v, want the canonical k8gb.io/v1beta1", what, dc, g["apiVersion"])
 	}
 	if w.trafficObjects(h, dc)["HTTPRoute"] == nil {
 		w.t.Errorf("%s: no HTTPRoute in %s", what, dc)

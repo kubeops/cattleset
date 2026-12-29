@@ -167,21 +167,10 @@ func TestTrafficObjectsAreValid(t *testing.T) {
 		t.Fatalf("HTTPRoute backend port = %v, want the Service port 8080", got)
 	}
 
-	// Without a route the Gslb embeds the ingress rules k8gb builds its Ingress from
-	// (with a route it points at the route instead, see traffic_test.go).
-	cs.Spec.Traffic.HTTPRoute = nil
+	// A Gslb points at the route and embeds nothing.
 	g := renderGslb(cs, api.CattleModeActivePassive, "spoke-1")
-	rules, found, err := unstructured.NestedSlice(g.Object, "spec", "ingress", "rules")
-	if err != nil || !found || len(rules) != 1 {
-		t.Fatalf("Gslb spec.ingress.rules must be a list of one rule: %v %v %v", rules, found, err)
-	}
-	paths, _, _ := unstructured.NestedSlice(rules[0].(map[string]any), "http", "paths")
-	if len(paths) != 1 {
-		t.Fatalf("Gslb rule has no backend path: %v", rules[0])
-	}
-	n, _, _ := unstructured.NestedInt64(paths[0].(map[string]any), "backend", "service", "port", "number")
-	if n != 8080 {
-		t.Fatalf("Gslb backend port = %d, want 8080", n)
+	if _, found, _ := unstructured.NestedMap(g.Object, "spec", "ingress"); found {
+		t.Fatal("Gslb must not embed an ingress")
 	}
 
 	mw, err := buildTrafficManifestWork(cs, "spoke-1", nil)

@@ -55,9 +55,9 @@ fi
 log "docker network $NET ($SUBNET) and the three kind clusters"
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create --subnet "$SUBNET" "$NET" >/dev/null
 i=0
-for c in hub dc-a dc-b; do
+for c in "${CLUSTERS[@]}"; do
     i=$((i + 1))
-    name=cattleset-$c
+    name=${PFX}$c
     kind get clusters 2>/dev/null | grep -qx "$name" && continue
     cat >"$LAB/kind-$c.yaml" <<CFG
 kind: Cluster
@@ -79,9 +79,9 @@ CFG
     fi
 done
 # kind merged the three contexts into $KUBECONFIG (a file private to the lab)
-for c in hub dc-a dc-b; do
+for c in "${CLUSTERS[@]}"; do
     # postgres:17-alpine is pulled by the nodes: the multi-platform image does not import from this docker's store
-    for img in "$CS_IMAGE" "$APP_IMAGE"; do kind load docker-image "$img" --name "cattleset-$c" >/dev/null; done
+    for img in "$CS_IMAGE" "$APP_IMAGE"; do kind load docker-image "$img" --name "${PFX}$c" >/dev/null; done
 done
 
 mlb_config() {
@@ -89,7 +89,7 @@ mlb_config() {
 apiVersion: metallb.io/v1beta1
 kind: IPAddressPool
 metadata: {name: lab, namespace: metallb-system}
-spec: {addresses: ["172.30.255.$1-172.30.255.$(($1 + 39))"]}
+spec: {addresses: ["${POOL_PREFIX:-172.30.255}.$1-${POOL_PREFIX:-172.30.255}.$(($1 + 39))"]}
 ---
 apiVersion: metallb.io/v1beta1
 kind: L2Advertisement
@@ -116,7 +116,7 @@ TOKEN=$(sed -E 's/.*--hub-token ([^ ]+).*/\1/' <<<"$JOIN")
 for dc in "${DCS[@]}"; do
     k "$dc" get ns open-cluster-management-agent >/dev/null 2>&1 && continue
     clusteradm join --hub-token "$TOKEN" --hub-apiserver "https://$HUBIP:6443" --cluster-name "$dc" \
-        --wait --context "kind-cattleset-$dc" >"$LAB/ocm-join-$dc.log" 2>&1
+        --wait --context "kind-${PFX}$dc" >"$LAB/ocm-join-$dc.log" 2>&1
 done
 wait_for "both managed clusters registered" 120 bash -c "[[ \$(kubectl --context kind-$HUB get managedcluster -o name | wc -l) == 2 ]]"
 clusteradm accept --clusters dc-a,dc-b --wait --context "kind-$HUB" >/dev/null 2>&1 || clusteradm accept --clusters dc-a,dc-b --context "kind-$HUB" >/dev/null
@@ -139,6 +139,7 @@ openssl x509 -req -in "$W/tls.csr" -CA "$W/ca.crt" -CAkey "$W/ca.key" -CAcreates
 kh -n cattleset-system delete secret cattleset-webhook-tls --ignore-not-found >/dev/null
 kh -n cattleset-system create secret tls cattleset-webhook-tls --cert="$W/tls.crt" --key="$W/tls.key" >/dev/null
 sed -e "s#ghcr.io/kubeops/cattleset:latest#$CS_IMAGE#" -e '/--coord-kubeconfig=/d' \
+    -e "s#--cluster-name=hub#--cluster-name=$HUBDC#" -e "s#--arbiter-hub=true#--arbiter-hub=$([[ $HUBDC == hub ]] && echo true || echo false)#" \
     -e "/image: $CS_IMAGE/a\          imagePullPolicy: Never" deploy/hub.yaml | kh apply -f - >/dev/null
 CA=$(base64 -w0 <"$W/ca.crt")
 for kind in Mutating Validating; do

@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	kmapi "kmodules.xyz/client-go/api/v1"
+	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 func baseCattleSet() *api.CattleSet {
@@ -607,6 +608,17 @@ func TestValidateRules(t *testing.T) {
 			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), Network: &api.CattleNetwork{Type: "Istio"}}
 			return cs
 		}, good, "network.type"},
+		{"a Gslb without an HTTPRoute is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), GSLB: &api.CattleGSLB{Host: "s.example.com"}}
+			return cs
+		}, good, "traffic.gslb needs traffic.httpRoute"},
+		{"a Gslb with an HTTPRoute is accepted", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), GSLB: &api.CattleGSLB{Host: "s.example.com"},
+				HTTPRoute: &api.CattleHTTPRoute{ParentRefs: []gwv1.ParentReference{{Name: "gw"}}}}
+			return cs
+		}, good, ""},
 		{"network None is accepted", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
 			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), Network: &api.CattleNetwork{Type: "None"}}

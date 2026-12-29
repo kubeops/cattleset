@@ -25,6 +25,8 @@ import (
 	core "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
+	apiworkv1 "open-cluster-management.io/api/work/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -123,14 +125,62 @@ func TestRenderGslbPointsAtTheHTTPRouteWhenThereIsOne(t *testing.T) {
 		t.Error("a Gslb with a resourceRef must not also embed an ingress spec")
 	}
 
-	// No route: k8gb builds the Ingress from the embedded rules.
-	cs.Spec.Traffic.HTTPRoute = nil
-	u = renderGslb(cs, api.CattleModeActiveActive, "")
-	rules, found, _ := unstructured.NestedSlice(u.Object, "spec", "ingress", "rules")
-	if !found || len(rules) != 1 {
-		t.Fatalf("ingress rules = %v", rules)
+	if u.GetAPIVersion() != "k8gb.io/v1beta1" {
+		t.Errorf("apiVersion = %s, want the canonical k8gb.io/v1beta1", u.GetAPIVersion())
 	}
-	if _, found, _ := unstructured.NestedMap(u.Object, "spec", "resourceRef"); found {
-		t.Error("no route, no resourceRef")
+
+	// No route, no Gslb: there is nothing for k8gb to point at, and no embedded
+	// ingress that would make it create an Ingress of its own.
+	cs.Spec.Traffic.HTTPRoute = nil
+	if renderGslb(cs, api.CattleModeActiveActive, "") != nil {
+		t.Error("a Gslb without an HTTPRoute must not be rendered")
+	}
+}
+
+// An old release rendered the Gslb in the legacy k8gb.absa.oss group. The legacy
+// twin carries k8gb's migration request label so k8gb hands it over itself, and
+// it stays in the site's work until k8gb reports it migrated.
+func TestLegacyGslbIsCarriedUntilK8gbReportsItMigrated(t *testing.T) {
+	cs := trafficHerd()
+	canonical := renderGslb(cs, api.CattleModeActivePassive, "dc-a")
+	legacy := legacyGslbFor(canonical)
+	if legacy.GetAPIVersion() != "k8gb.absa.oss/v1beta1" || legacy.GetLabels()["k8gb.io/migration-requested"] != "true" {
+		t.Fatalf("legacy twin = %s %v", legacy.GetAPIVersion(), legacy.GetLabels())
+	}
+	if canonical.GetLabels()["k8gb.io/migration-requested"] != "" {
+		t.Fatal("the canonical object must not carry the request label")
+	}
+
+	mw, err := buildTrafficManifestWork(cs, "dc-a", []client.Object{renderHTTPRoute(cs), canonical, legacy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mw.Spec.ManifestConfigs) != 1 || mw.Spec.ManifestConfigs[0].ResourceIdentifier.Group != "k8gb.absa.oss" {
+		t.Fatalf("manifest configs = %+v", mw.Spec.ManifestConfigs)
+	}
+	path := mw.Spec.ManifestConfigs[0].FeedbackRules[0].JsonPaths[0].Path
+	if path != `.metadata.labels.k8gb\.io/migrated-to-k8gb-io` {
+		t.Errorf("feedback path = %s", path)
+	}
+	carried, migrated := legacyGslbCarried(mw)
+	if !carried || migrated {
+		t.Fatalf("carried=%v migrated=%v, want true false", carried, migrated)
+	}
+
+	val := "true"
+	mw.Status.ResourceStatus.Manifests = []apiworkv1.ManifestCondition{{
+		ResourceMeta: apiworkv1.ManifestResourceMeta{Group: "k8gb.absa.oss", Resource: "gslbs", Name: "orders-api"},
+		StatusFeedbacks: apiworkv1.StatusFeedbackResult{Values: []apiworkv1.FeedbackValue{{
+			Name: "legacyGslbMigrated", Value: apiworkv1.FieldValue{Type: apiworkv1.String, String: &val},
+		}}},
+	}}
+	if _, migrated := legacyGslbCarried(mw); !migrated {
+		t.Fatal("feedback true must read as migrated")
+	}
+
+	// A work with only canonical objects carries no legacy Gslb.
+	mw2, _ := buildTrafficManifestWork(cs, "dc-a", []client.Object{canonical})
+	if carried, _ := legacyGslbCarried(mw2); carried {
+		t.Fatal("canonical-only work read as carrying a legacy Gslb")
 	}
 }
