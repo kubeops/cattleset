@@ -38,11 +38,13 @@ $H upgrade -i kubeslice-controller kubeslice/kubeslice-controller -n kubeslice-c
     --version "$KUBESLICE_VERSION" --set kubeslice.controller.endpoint="https://$HUBIP:6443" \
     --set kubeslice.rbacproxy.image=quay.io/brancz/kube-rbac-proxy --set kubeslice.rbacproxy.tag=v0.16.0 --wait --timeout 5m >/dev/null
 # The controller's webhooks refuse connections for a few seconds after its Deployment is Available ("connection refused"
-# on the first apply), so an apply is retried.
+# on the first apply), and a SliceConfig is refused ("Status.CniSubnet: Not found ... Slice Operator installation is
+# pending") until each worker's netop has reported its CNI subnet, which took from seconds to several minutes after the
+# cluster registered. So an apply is retried: 30 times by default, ATTEMPTS times when the caller says.
 apply_retry() { # the manifest on stdin
     local f=$LAB/kubeslice-apply.yaml i
     cat >"$f"
-    for i in $(seq 1 30); do
+    for i in $(seq 1 "${ATTEMPTS:-30}"); do
         if kh apply -f "$f" >/dev/null 2>"$f.err"; then return 0; fi
         sleep 4
     done
@@ -86,12 +88,34 @@ CFG
     helm --kube-context "kind-${PFX}$dc" upgrade -i kubeslice-worker kubeslice/kubeslice-worker -n kubeslice-system --create-namespace \
         --version "$KUBESLICE_VERSION" -f "$LAB/kubeslice-worker-$dc.yaml" --wait --timeout 8m >/dev/null
 done
+# A worker's operator asks once, when it starts, for the cluster's CNI subnet, which the NSM manager writes into a ConfigMap
+# a little later ("failed to get prefixes from nsm configmap"). When it asked too soon, controller-runtime's rate limiter
+# backs the next ask off for many minutes, and the cluster stays unregistered (observed: still not registered after 7
+# minutes). Restarting the operator makes it ask again at once, so a cluster that has not registered in 90 s gets that.
 for dc in "${DCS[@]}"; do
-    wait_for "$dc registered" 420 bash -c "[[ \$(kubectl --context kind-$HUB -n $PNS get cluster $dc -o jsonpath='{.status.registrationStatus}') == Registered ]]"
+    registered=
+    for round in 1 2 3 4 5 6; do
+        end=$((SECONDS + 90))
+        while ((SECONDS < end)); do
+            if [[ $(kh -n "$PNS" get cluster "$dc" -o jsonpath='{.status.registrationStatus}') == Registered ]]; then
+                registered=1
+                break
+            fi
+            sleep 3
+        done
+        [[ -n $registered ]] && break
+        echo "  $dc is not registered after 90 s: restarting its operator so that it asks for the CNI subnet again (round $round)"
+        k "$dc" -n kubeslice-system rollout restart deploy/kubeslice-operator >/dev/null
+    done
+    if [[ -z $registered ]]; then
+        echo "TIMEOUT: $dc did not register" >&2
+        exit 1
+    fi
+    echo "  ok: $dc registered"
 done
 
 log "the slice"
-apply_retry <<CFG
+ATTEMPTS=150 apply_retry <<CFG
 apiVersion: controller.kubeslice.io/v1alpha1
 kind: SliceConfig
 metadata: {name: demo, namespace: $PNS}
