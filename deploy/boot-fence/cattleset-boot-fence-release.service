@@ -1,0 +1,14 @@
+# PROTOTYPE, design/09-anycast-bgp.md "Boot fence". Lifts the fence when the release agent asks.
+[Unit]
+Description=CattleSet boot fence: lift on this boot's release
+DefaultDependencies=no
+Requires=cattleset-boot-fence.service
+After=cattleset-boot-fence.service
+
+[Service]
+ExecStart=/usr/local/sbin/cattleset-boot-fence watch
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

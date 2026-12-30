@@ -54,6 +54,10 @@ case_run() {
     use_herd orders orders-api
     drc app-status
     anycast_init
+    if [[ ${E2E_BOOT_FENCE:-} == 1 ]]; then
+        phase "the prototype boot fence: host unit and release agent on both Members"
+        fence_install
+    fi
     eventually "the herd is up in dc-a" "$T_POD" available_ge dc-a 2
     eventually "the standby is up in dc-b" "$T_POD" available_ge dc-b 2
 

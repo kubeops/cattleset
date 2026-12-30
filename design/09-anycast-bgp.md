@@ -600,7 +600,78 @@ the default timers was not run.
   not derived from stale endpoints, such as the label an advertisement selects, which has the same persisted-state problem
   unless (a) closes it first; (c) a router that damps a Member whose session is new, which needs a per-platform policy and
   delays a legitimate failover as well. `hack/e2e-arch.sh anycast-cilium` keeps asserting that the router holds no route to a Member
-  that is not admitted, and stays red on it.
+  that is not admitted, and stays red on it without the prototype below.
+
+## Boot fence (prototype)
+
+**Status: a prototype, opt-in, not part of CattleSet's API or default install.** It closes the last window of the
+power-loss limit above on the lab. Files: [deploy/boot-fence](../deploy/boot-fence/README.md), and
+`hack/e2e-arch/boot-fence*.sh`.
+
+**The cause.** Cilium advertises from the EndpointSlices the API server persisted. Measured by restarting the
+serving Member with `kube-controller-manager` removed, so that nothing could rewrite them, and killing the node:
+with the slices persisted as ready, Cilium announced the address 13 s after the start and the router held it for the
+whole 60 s watched, although the gate agent had closed the Service; with the slices persisted as not ready it
+announced nothing, its session up and the pods running.
+
+**The fence.** A host unit drops TCP 179, both directions, IPv4 and IPv6, before kubelet starts, and writes a random
+token under `/run`. A small DaemonSet, apart from the gate agent, asks for the lift by writing that token back. It
+does so only when, for 3 s, every herd LoadBalancer Service that the gate manages
+
+1. has had its heartbeat annotation change since the agent first saw it, so that a gate agent wrote it in this boot
+   (persisted state cannot change by itself, and no clock is compared);
+2. if closed, has no ready or serving endpoint left in its EndpointSlices; and
+3. if closed, has its address gone from Cilium's local BGP RIB (read from the agent's socket; skipped for other
+   speakers).
+
+The gate agent is unchanged and gets no host access. The release agent lists Services and EndpointSlices, holds no
+capability, and cannot touch the firewall: the host unit compares the token and removes the rules.
+
+```mermaid
+sequenceDiagram
+  participant H as host unit
+  participant G as gate agent
+  participant A as release agent
+  participant C as Cilium
+  H->>H: boot: drop TCP 179, new token in /run
+  C-->>C: reads persisted slices, cannot send them
+  G->>G: closes or confirms the Service, writes the heartbeat
+  A->>A: heartbeat changed, closed slices empty, RIB clean
+  A->>H: request file holds this boot's token
+  H->>C: lift: the BGP session comes up
+```
+
+**What it costs.**
+
+- **It fails closed, also for the only site.** No gate agent, no release agent, no API server: the Member stays
+  unadvertised until someone runs `cattleset-boot-fence lift` on the node.
+- **It drops all of the node's BGP**, other services and pod routes included. Where the pod network or the path to
+  the API server is routed by BGP the fence would never lift: do not use it there.
+- **A legitimate return is later** (below): the release waits for a gate agent's next write, up to the 20 s heartbeat.
+- The speaker must redial soon: Cilium's `connectRetryTimeSeconds` is 120 s by default and was set to 5.
+- Leave BGP graceful restart off; the fence cannot withdraw what a router retains.
+
+**Restarts do not re-fence.** It is armed once per boot (the token in `/run` says it was), so a gate agent or release
+agent restart, upgrade or leader change, a unit restart or a kubelet restart leave a serving node alone.
+
+**Measured** (the lab of this document, Cilium 1.19.12, one node per Member):
+
+| scenario | without the fence | with the fence |
+|---|---|---|
+| dc-a lost and returned while dc-b serves (`anycast-cilium`) | route to dc-a from +13 s to +25 s, 12 requests unanswered, case red (1 run) | no route to dc-a, no request unanswered, case passes (4 runs); lifted at +43, +40, +41, +29 s |
+| the same, `anycast-metallb` | not run here | no route, none unanswered (1 run); lifted at +52 s |
+| every Member lost, only the serving one returns: first answer | +28, +23, +25 s; the router had the route from +13 to +15 s, before anything could answer | +30, +38, +34 s (3 rounds); none unanswered after the first answer |
+| every Member lost, both return | not run | dc-a answers at +38 s, no route to dc-b (1 run) |
+| release agent broken, node restarted | | unadvertised for the 120 s watched; break-glass to serving 5.5 s |
+| gate agent and release agent rollout, unit and kubelet restart | | not fenced, none unanswered, the route in every sample |
+
+Times are from `docker start` of the node. With BGP graceful restart enabled on the Cilium peer the router still
+forwarded to dc-a 45 s after its node was stopped or killed: the fence does nothing about that.
+
+**Not measured:** a real (non kind) machine and its boot order; several nodes per Member; IPv6 sessions; a
+hardware router, BFD, BGP authentication; the fence with a host BGP daemon; pod networking routed by BGP; a clock
+that returns behind the persisted heartbeat (a gate agent then delays its heartbeat and the node stays fenced until
+a write for another reason); MetalLB's own persisted state (the fence cannot ask it, and only the API checks apply).
 
 ## Verified, and not verified
 
@@ -611,6 +682,6 @@ Cluster with a closed site, planned switchover and failback under load, stopping
 (MetalLB with short and with default BGP timers, Cilium with short ones). The test in `pkg/controller/cattleset/design_scenarios_test.go` runs the
 two herds through the hot-standby scenario and asserts the Service the controller renders.
 
-**Not verified:** a returning Member's route before its gate agent can run (Limits, above: measured, not closed); dr-controlplane and KubeDB (played); the real detection time; a hardware router, BFD, IPv6, authentication;
+**Not verified:** a returning Member's route before its gate agent can run without the boot fence (Limits, above); dr-controlplane and KubeDB (played); the real detection time; a hardware router, BFD, IPv6, authentication;
 several nodes per Member; Cilium with a frozen node under the default timers; ActiveActive; clients outside the router's network;
 losing dc-b (the Member that holds the hub in this lab).
