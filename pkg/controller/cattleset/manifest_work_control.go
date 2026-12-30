@@ -53,6 +53,14 @@ const (
 	// feedbackProgressing is the reason of the spoke Deployment's Progressing
 	// condition, so a rollout that outlived progressDeadlineSeconds is visible.
 	feedbackProgressing = "progressingReason"
+	// feedbackSpecReplicas, feedbackUID and feedbackReplicasClaim are what the
+	// replicas ownership move reads back (replicas_claim.go): the live count, the
+	// Deployment instance, and whether the claim manager's server-side-apply entry
+	// exists in its managedFields. A JSONPath filter takes one condition, hence the
+	// manager name and nothing else.
+	feedbackSpecReplicas  = "specReplicas"
+	feedbackUID           = "uid"
+	feedbackReplicasClaim = "replicasClaim"
 )
 
 // manifestWorkName is the per-CattleSet, per-cluster ManifestWork name. Its
@@ -196,13 +204,35 @@ func renderPDB(cs *api.CattleSet, site SiteDesired) *policyv1.PodDisruptionBudge
 // wiring the Deployment's status feedback and, for a gated Service, the
 // ServerSideApply + ignoreFields on spec.selector so the OCM work agent never
 // reverts the spoke gate agent's admission flip (design Section 6).
-func buildManifestWork(cs *api.CattleSet, site SiteDesired, objs []client.Object, gated bool) (*apiworkv1.ManifestWork, error) {
+//
+// phase says how the site's Deployment is applied, see replicasPhase. It exists
+// because the replicas ignore rule is unsafe in three situations, reproduced on a
+// real OCM work agent (v1.4.0, which strips an ignored field from the applied
+// payload on every update):
+//
+//   - The Deployment sits at zero (a pilot-light standby that is being promoted).
+//     OnSpokePresent ignores the hub's new count, so the site stays at zero, and
+//     Kubernetes disables an HPA whose target has no replicas: the site never
+//     scales up. While the site has no pods (replicasPlain) the Deployment keeps
+//     the plain Update strategy, which writes the count; the rule starts once
+//     pods exist.
+//   - The Deployment was created by a server-side apply that carried replicas.
+//     The work agent's apply then owns the field, and the next apply without it
+//     (any template or label change) removes the field, so the API server defaults
+//     it to 1 and the site drops to one pod until the HPA climbs back. The Update
+//     strategy creates the Deployment instead, so the field belongs to an Update
+//     entry that a later server-side apply never removes.
+//   - A Deployment that an older controller created that way, and that no HPA has
+//     written the scale of yet, is still in that state. replicasClaim moves the
+//     field to a second server-side-apply manager once, keeping the live count
+//     (replicas_claim.go).
+func buildManifestWork(cs *api.CattleSet, site SiteDesired, objs []client.Object, gated bool, phase replicasPhase) (*apiworkv1.ManifestWork, error) {
 	manifests := make([]apiworkv1.Manifest, 0, len(objs))
 	var configs []apiworkv1.ManifestConfigOption
 	autoscaled := false
 	for _, obj := range objs {
 		if _, ok := obj.(*autoscalingv2.HorizontalPodAutoscaler); ok {
-			autoscaled = true
+			autoscaled = phase != replicasPlain
 		}
 	}
 
@@ -218,7 +248,10 @@ func buildManifestWork(cs *api.CattleSet, site SiteDesired, objs []client.Object
 		switch typed := obj.(type) {
 		case *apps.Deployment:
 			cfg := deploymentFeedbackConfig(typed)
-			if autoscaled {
+			switch {
+			case autoscaled && phase == replicasClaim:
+				cfg.UpdateStrategy = claimUpdateStrategy()
+			case autoscaled:
 				// The autoscaler owns the Deployment's replicas once it exists: the
 				// work agent must not put the hub's count back on every resync.
 				cfg.UpdateStrategy = &apiworkv1.UpdateStrategy{
@@ -292,6 +325,9 @@ func deploymentFeedbackConfig(dep *apps.Deployment) apiworkv1.ManifestConfigOpti
 				{Name: feedbackGeneration, Path: ".metadata.generation"},
 				{Name: feedbackSpokeRevision, Path: mapKeyPath(".metadata.labels", api.RevisionLabel)},
 				{Name: feedbackProgressing, Path: `.status.conditions[?(@.type=="Progressing")].reason`},
+				{Name: feedbackSpecReplicas, Path: ".spec.replicas"},
+				{Name: feedbackUID, Path: ".metadata.uid"},
+				{Name: feedbackReplicasClaim, Path: `.metadata.managedFields[?(@.manager=="` + api.ReplicasClaimManager + `")].operation`},
 			},
 		}},
 	}
@@ -377,4 +413,16 @@ func toUnstructured(obj client.Object) (*unstructured.Unstructured, error) {
 // rawOf wraps an unstructured object as the raw extension of a manifest.
 func rawOf(u *unstructured.Unstructured) runtime.RawExtension {
 	return runtime.RawExtension{Object: u}
+}
+
+// usesClaimManager reports whether the site's ManifestWork applies its Deployment
+// as the claim manager.
+func usesClaimManager(mw *apiworkv1.ManifestWork) bool {
+	for _, c := range mw.Spec.ManifestConfigs {
+		if c.ResourceIdentifier.Resource != "deployments" || c.UpdateStrategy == nil || c.UpdateStrategy.ServerSideApply == nil {
+			continue
+		}
+		return c.UpdateStrategy.ServerSideApply.FieldManager == api.ReplicasClaimManager
+	}
+	return false
 }

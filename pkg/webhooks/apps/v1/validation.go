@@ -18,6 +18,7 @@ package v1
 
 import (
 	"fmt"
+	"net/netip"
 	"sort"
 	"strings"
 	"time"
@@ -192,8 +193,85 @@ func validateTraffic(cs *api.CattleSet, spec *field.Path) field.ErrorList {
 		errs = append(errs, field.Forbidden(spec.Child("selector", "matchExpressions"),
 			"a CattleSet with traffic must select with matchLabels only: the Service selector cannot express matchExpressions"))
 	}
-	if t.Network != nil && t.Network.Type != "" && t.Network.Type != "None" {
-		errs = append(errs, field.NotSupported(p.Child("network", "type"), t.Network.Type, []string{"None"}))
+	// k8gb reads the herd's HTTPRoute through spec.resourceRef; the Gslb no longer
+	// embeds an ingress (which made k8gb create an Ingress of its own), so a Gslb
+	// without a route has nothing to point at.
+	if t.GSLB != nil && t.HTTPRoute == nil {
+		errs = append(errs, field.Required(p.Child("httpRoute"),
+			"traffic.gslb needs traffic.httpRoute: the Gslb points at the HTTPRoute with spec.resourceRef and embeds no ingress"))
+	}
+	errs = append(errs, validateNetwork(t, p, p.Child("network"))...)
+	return errs
+}
+
+// validateNetwork keeps the settings of one network type out of any other: an Istio
+// setting under a herd that steers with something else would be silently ignored.
+func validateNetwork(t *api.CattleTraffic, traffic, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	n := t.Network
+	if n == nil {
+		return errs
+	}
+	switch n.Type {
+	case "", api.NetworkTypeNone, api.NetworkTypeIstio, api.NetworkTypeAnycast:
+	default:
+		errs = append(errs, field.NotSupported(p.Child("type"), n.Type, []string{api.NetworkTypeNone, api.NetworkTypeIstio, api.NetworkTypeAnycast}))
+	}
+	if n.Istio != nil && n.Type != api.NetworkTypeIstio {
+		errs = append(errs, field.Forbidden(p.Child("istio"), "istio is only allowed when type is Istio"))
+	}
+	if n.Anycast != nil && n.Type != api.NetworkTypeAnycast {
+		errs = append(errs, field.Forbidden(p.Child("anycast"), "anycast is only allowed when type is Anycast"))
+	}
+	if n.Type == api.NetworkTypeAnycast {
+		errs = append(errs, validateAnycast(t, traffic, p)...)
+	}
+	return errs
+}
+
+// validateAnycast keeps the shared address and the Service that carries it consistent.
+// The fields that name one provider are rejected under the other, so a Cilium herd cannot
+// carry a MetalLB pool that is silently ignored.
+func validateAnycast(t *api.CattleTraffic, traffic, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	a := t.Network.Anycast
+	ap := p.Child("anycast")
+	if a == nil {
+		return append(errs, field.Required(ap, "traffic.network.type Anycast needs the provider and the shared address"))
+	}
+	switch a.Provider {
+	case api.AnycastProviderMetalLB:
+	case api.AnycastProviderCilium:
+		if a.Pool != "" {
+			errs = append(errs, field.Forbidden(ap.Child("pool"), "pool names a MetalLB IPAddressPool; Cilium takes the address from the CiliumLoadBalancerIPPool that holds it"))
+		}
+	default:
+		errs = append(errs, field.NotSupported(ap.Child("provider"), a.Provider, []string{api.AnycastProviderMetalLB, api.AnycastProviderCilium}))
+	}
+	ip, err := netip.ParseAddr(a.VIP)
+	switch {
+	case err != nil:
+		errs = append(errs, field.Invalid(ap.Child("vip"), a.VIP, "must be an IP address"))
+	case ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || ip.IsLinkLocalUnicast():
+		errs = append(errs, field.Invalid(ap.Child("vip"), a.VIP, "must be a routable unicast address"))
+	}
+	if t.Service != nil {
+		s := t.Service
+		sp := traffic.Child("service")
+		if s.Type != "" && s.Type != core.ServiceTypeLoadBalancer {
+			errs = append(errs, field.Invalid(sp.Child("type"), s.Type, "traffic.network.type Anycast needs a LoadBalancer Service"))
+		}
+		// Measured: Cilium advertises an externalTrafficPolicy Cluster address from every
+		// node whether or not the Service has an endpoint, so the closed site would attract
+		// traffic it drops. MetalLB withdraws it in both policies.
+		if a.Provider == api.AnycastProviderCilium && s.ExternalTrafficPolicy == core.ServiceExternalTrafficPolicyCluster {
+			errs = append(errs, field.Forbidden(sp.Child("externalTrafficPolicy"), "Cilium advertises a Cluster-policy address from a site that has no endpoint, so a closed site would attract traffic; use Local"))
+		}
+		for _, k := range []string{"metallb.io/loadBalancerIPs", "metallb.io/address-pool", "lbipam.cilium.io/ips", "io.cilium/lb-ipam-ips"} {
+			if _, ok := s.Annotations[k]; ok {
+				errs = append(errs, field.Forbidden(sp.Child("annotations").Key(k), "the address comes from traffic.network.anycast"))
+			}
+		}
 	}
 	return errs
 }
@@ -338,7 +416,11 @@ func validateService(t *api.CattleTraffic, p *field.Path) field.ErrorList {
 			}
 		}
 	}
-	switch s.Type {
+	typ := s.Type
+	if typ == "" && t.Network != nil && t.Network.Type == api.NetworkTypeAnycast {
+		typ = core.ServiceTypeLoadBalancer // Anycast makes the Service a LoadBalancer
+	}
+	switch typ {
 	case "", core.ServiceTypeClusterIP:
 		if s.ExternalTrafficPolicy != "" {
 			errs = append(errs, field.Forbidden(p.Child("externalTrafficPolicy"), "only for type NodePort or LoadBalancer"))
@@ -501,6 +583,15 @@ func WarnCattleSet(cs *api.CattleSet, refs resolvedRefs, arbiterHub bool) []stri
 	if refs.pp != nil && failoverGroupRefOf(refs.pp) != "" && refs.group == nil {
 		warns = append(warns, fmt.Sprintf("FailoverGroup %q does not exist yet: the Service stays closed (unadmitted) until it does and its dependencies have reported", failoverGroupRefOf(refs.pp)))
 	}
+	if t := cs.Spec.Topology; t != nil && t.StandbyCanary {
+		switch {
+		case t.Mode == api.CattleModeActiveActive:
+			warns = append(warns, "topology.standbyCanary applies to ActivePassive only: every site of an ActiveActive herd serves, so there is no standby to prove a template in")
+		case t.StandbyReplicas != nil && *t.StandbyReplicas != 0:
+			warns = append(warns, "topology.standbyCanary has no effect unless standbyReplicas is 0: a standby with pods already proves the new template before the serving site takes it")
+		}
+	}
+	warns = append(warns, warnNetwork(cs)...)
 	listed := map[string]bool{}
 	for _, r := range cs.Spec.SyncResources {
 		listed[r.Kind+"/"+r.Name] = true
@@ -663,4 +754,20 @@ func selectorEqual(a, b *metav1.LabelSelector) bool {
 		}
 	}
 	return true
+}
+
+// warnNetwork says what CattleSet cannot do for a mesh: it does not own the namespaces
+// of the pods' neighbours, so it can only name what must be true there.
+func warnNetwork(cs *api.CattleSet) []string {
+	t := cs.Spec.Traffic
+	if t == nil || t.Network == nil || t.Network.Type != api.NetworkTypeIstio {
+		return nil
+	}
+	var warns []string
+	l := cs.Spec.Template.Labels
+	if l["sidecar.istio.io/inject"] == "" && l["istio.io/rev"] == "" && l["istio.io/dataplane-mode"] == "" {
+		warns = append(warns, "traffic.network.type Istio: the pod template carries none of sidecar.istio.io/inject, istio.io/rev or istio.io/dataplane-mode. CattleSet does not inject the sidecar (a label it added would change the template outside the rollout order), so the namespace must be injected, or the label put in spec.template")
+	}
+	warns = append(warns, "traffic.network.type Istio: the database must stay outside the mesh (its namespace not injected) or its host must be cluster-local in the mesh config (serviceSettings clusterLocal). CattleSet does not own that namespace and cannot check it; otherwise a standby application can write to the primary of the other Member")
+	return warns
 }

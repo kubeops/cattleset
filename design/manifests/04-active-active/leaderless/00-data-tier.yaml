@@ -1,0 +1,8 @@
+# The data tier: the DC-DR Cassandra cluster (a leaderless, geo-native engine).
+# Its FailoverGroup is created and owned by KubeDB and dr-controlplane. It is listed here
+# only so that the application's dependsOn resolves; do not apply it over a database
+# that already has one.
+apiVersion: apps.k8s.appscode.com/v1
+kind: FailoverGroup
+metadata:
+  name: orders-cassandra

@@ -98,7 +98,7 @@ Planned switchover of an application group needs petset's `FailoverGroupMember.h
 ## Upgrading from the earlier design
 
 - `spec.gates` is removed and rejected. Declare the dependency on the FailoverGroup instead: put the application in its own group and `dependsOn` the database's. Until the FailoverGroup exists the Service stays closed, never open.
-- `spec.traffic.export` is removed and rejected: a stateless CattleSet does not use KubeSlice.
+- `spec.traffic.export` is removed and rejected: the application's database path never uses KubeSlice, and the export, where a slice is used for application traffic, is the platform team's object (`design/07-kubeslice.md`).
 - `spec.traffic.ports` is required when `traffic` is set. The Service port used to be a hard-coded 80 to 8080; list it explicitly.
 - `topology.mode` defaults to `Auto` and `topology` may be omitted. An existing explicit mode keeps its meaning.
 - `status.currentPrimaryDC` and `sites[].gated` are replaced by `status.servingDCs`, `status.failoverGroup.leaseHolder` and `sites[].admitted`.

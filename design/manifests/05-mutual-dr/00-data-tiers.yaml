@@ -1,0 +1,17 @@
+# The data tier: the DC-DR Postgres database that is primary in dc-a.
+# Its FailoverGroup is created and owned by KubeDB and dr-controlplane. It is listed here
+# only so that the application's dependsOn resolves; do not apply it over a database
+# that already has one.
+apiVersion: apps.k8s.appscode.com/v1
+kind: FailoverGroup
+metadata:
+  name: orders-db
+---
+# The data tier: the DC-DR Postgres database that is primary in dc-b.
+# Its FailoverGroup is created and owned by KubeDB and dr-controlplane. It is listed here
+# only so that the application's dependsOn resolves; do not apply it over a database
+# that already has one.
+apiVersion: apps.k8s.appscode.com/v1
+kind: FailoverGroup
+metadata:
+  name: ledger-db

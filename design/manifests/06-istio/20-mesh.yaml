@@ -1,0 +1,28 @@
+# The platform team's objects on EACH Member, applied there directly (not through CattleSet, and
+# not through a ManifestWork: a stock klusterlet may not apply Istio kinds). They are what the
+# measurements in design/06-istio.md ran with. The east-west gateway, the shared root CA and the
+# remote secrets are the Istio multicluster install itself and are not repeated here.
+# The DestinationRule with outlier detection is NOT here: traffic.network.type Istio makes
+# CattleSet render it in the herd's namespace on each Member (see 10-application.yaml).
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: orders
+  namespace: istio-ingress
+spec:
+  selector: { istio: ingress }
+  servers:
+    - port: { number: 80, name: http, protocol: HTTP }
+      hosts: [orders-api.example.com]
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: orders
+  namespace: istio-ingress
+spec:
+  hosts: [orders-api.example.com]
+  gateways: [orders]
+  http:
+    - route:
+        - destination: { host: orders-api.orders.svc.cluster.local, port: { number: 80 } }

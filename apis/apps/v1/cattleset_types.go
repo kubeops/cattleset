@@ -275,6 +275,22 @@ type CattleTopology struct {
 	// cutover only). 0 is a cold standby (RTO includes pod start).
 	// +optional
 	StandbyReplicas *int32 `json:"standbyReplicas,omitempty"`
+
+	// StandbyCanary makes a pilot-light standby (standbyReplicas 0) prove a new
+	// pod template before the serving site takes it. A 0-replica site converges
+	// trivially, so without it a bad image reaches the serving DC first. With it,
+	// the standby runs one replica of the new template, held unadmitted, until
+	// that pod is available; the serving site then takes the template and the
+	// standby returns to 0. A bad image stops at the standby (Progressing reports
+	// ProgressDeadlineExceeded) and the serving site is never touched.
+	//
+	// Opt-in because it starts a pod in the standby DC: an application that
+	// cannot become ready without its database (the standby's database Service
+	// has no endpoints) would stall every rollout. Its readiness probe must not
+	// depend on the database. It has no effect unless the standby count is 0, the
+	// herd is ActivePassive, and the rollout order is not Parallel.
+	// +optional
+	StandbyCanary bool `json:"standbyCanary,omitempty"`
 }
 
 type CattleShare struct {
@@ -317,9 +333,11 @@ type CattleTraffic struct {
 	// +optional
 	Export bool `json:"export,omitempty"`
 
-	// GSLB, when set, has the controller maintain a k8gb Gslb per site:
-	// strategy failover with primaryGeoTag following the admitted site
-	// (ActivePassive), or roundRobin across healthy Members (ActiveActive).
+	// GSLB, when set, has the controller maintain a k8gb Gslb (k8gb.io/v1beta1)
+	// per site: strategy failover with primaryGeoTag following the admitted site
+	// (ActivePassive), or roundRobin across healthy Members (ActiveActive). The
+	// Gslb points at the herd's HTTPRoute with spec.resourceRef, so HTTPRoute is
+	// required with it (the webhook rejects a GSLB without one).
 	// +optional
 	GSLB *CattleGSLB `json:"gslb,omitempty"`
 
@@ -330,8 +348,8 @@ type CattleTraffic struct {
 	// +optional
 	HTTPRoute *CattleHTTPRoute `json:"httpRoute,omitempty"`
 
-	// Network reserves the steering substrate on top of endpoint admission.
-	// Placeholder: only None is accepted until the networking decision is made.
+	// Network selects the steering substrate on top of endpoint admission:
+	// None (the default) or Istio. Existing objects without it behave as before.
 	// +optional
 	Network *CattleNetwork `json:"network,omitempty"`
 
@@ -342,13 +360,124 @@ type CattleTraffic struct {
 	Signal bool `json:"signal,omitempty"`
 }
 
-// CattleNetwork is reserved. Do not implement until the owner decides.
+// The values of CattleNetwork.Type.
+const (
+	NetworkTypeNone    = "None"
+	NetworkTypeIstio   = "Istio"
+	NetworkTypeAnycast = "Anycast"
+
+	AnycastProviderMetalLB = "MetalLB"
+	AnycastProviderCilium  = "Cilium"
+)
+
+// CattleNetwork selects what steers traffic between clusters, on top of endpoint
+// admission (which always applies: a closed site's Service has no endpoints).
+// The settings of one type live in the field of that name and are rejected under
+// any other, so an Istio setting never reaches a herd that uses something else.
 type CattleNetwork struct {
-	// Type: None (default, endpoint admission only), Istio, Cilium. KubeSlice is
-	// intentionally not a value. Only None is accepted today.
-	// +kubebuilder:validation:Enum=None;Istio;Cilium
+	// Type: None (default, endpoint admission only), Istio, or Anycast. KubeSlice is
+	// intentionally not a value.
+	// +kubebuilder:validation:Enum=None;Istio;Anycast
 	// +optional
 	Type string `json:"type,omitempty"`
+
+	// Istio configures the Istio multicluster mesh the Members are joined in.
+	// Only with type Istio.
+	// +optional
+	Istio *CattleIstio `json:"istio,omitempty"`
+
+	// Anycast configures the shared address every Member advertises over BGP.
+	// Only with type Anycast.
+	// +optional
+	Anycast *CattleAnycast `json:"anycast,omitempty"`
+}
+
+// CattleAnycast makes the per site Service a LoadBalancer that holds the same virtual IP
+// in every Member. The platform's BGP speaker (MetalLB or Cilium) advertises that address
+// from a node only while the Service has an endpoint there, and the gate gives a closed
+// site's Service none, so only an admitted site attracts traffic. The BGPPeer or
+// CiliumBGPPeerConfig objects, the address pool and the router are the platform's:
+// see design/09-anycast-bgp.md.
+type CattleAnycast struct {
+	// Provider is the BGP speaker that advertises the address: MetalLB or Cilium.
+	// +kubebuilder:validation:Enum=MetalLB;Cilium
+	Provider string `json:"provider"`
+
+	// VIP is the shared address, the same in every Member. It must belong to an address
+	// pool of the provider in every Member (an IPAddressPool, or a CiliumLoadBalancerIPPool).
+	VIP string `json:"vip"`
+
+	// Pool names the MetalLB IPAddressPool to take the address from, when the address
+	// belongs to more than one. MetalLB only.
+	// +optional
+	Pool string `json:"pool,omitempty"`
+}
+
+// CattleIstio is what CattleSet renders for a herd on an Istio multicluster mesh:
+// a DestinationRule with outlier detection in every site, in the herd's namespace.
+// The mesh itself, the east-west gateways, the remote secrets, and the namespace of
+// the database are the platform's: see design/06-istio.md.
+//
+// The sidecar is not injected by CattleSet. A label added to the pod template by the
+// controller would change the template without changing its revision, and every site
+// would restart at once, outside the rollout order. Put sidecar.istio.io/inject (or
+// istio.io/rev) in spec.template yourself, so enabling the mesh is an ordinary,
+// sequenced rollout; the webhook warns when none of the labels is there.
+type CattleIstio struct {
+	// OutlierDetection shapes the per site DestinationRule. Without it a caller keeps
+	// sending to the endpoints of a Member that is gone: istiod cannot learn that a
+	// remote cluster stopped, so it keeps its last endpoints.
+	// +optional
+	OutlierDetection *CattleOutlierDetection `json:"outlierDetection,omitempty"`
+}
+
+// CattleOutlierDetection is the outlierDetection of the rendered DestinationRule.
+type CattleOutlierDetection struct {
+	// Disabled renders no DestinationRule, for a user who supplies their own.
+	// +optional
+	Disabled bool `json:"disabled,omitempty"`
+
+	// ConsecutiveGatewayErrors ejects an endpoint after this many connection
+	// failures, timeouts or 502, 503 and 504 answers in a row. Defaults to 1.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	ConsecutiveGatewayErrors *int32 `json:"consecutiveGatewayErrors,omitempty"`
+
+	// Consecutive5xxErrors ejects an endpoint after this many 5xx answers or connection
+	// timeouts in a row. Defaults to 1: a caller that sends to a Member that is gone gets
+	// timeouts, which Envoy counts here and not under gateway errors, so a larger value
+	// lets requests keep failing. The price is that one 500 from a pod ejects it for
+	// the ejection time (bounded by MaxEjectionPercent); raise it for an application
+	// that answers 500 by itself.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Consecutive5xxErrors *int32 `json:"consecutive5xxErrors,omitempty"`
+
+	// ConnectTimeout is how long a caller waits to connect to an endpoint. Defaults to 1s
+	// (Istio's is 10s). Measured: ejection needs a failure, and a caller whose own timeout
+	// is shorter than the connect timeout abandons the request before the connection fails,
+	// so a dead endpoint (a Member that is gone) is never ejected. With 10s a caller that
+	// timed out at 2s kept failing one request in three until the end of the run; with 1s the
+	// first failure ejects the endpoint. A site that takes longer than this to accept a TCP
+	// connection is not one to send traffic to.
+	// +optional
+	ConnectTimeout *metav1.Duration `json:"connectTimeout,omitempty"`
+
+	// Interval is the ejection sweep interval. Defaults to 1s.
+	// +optional
+	Interval *metav1.Duration `json:"interval,omitempty"`
+
+	// BaseEjectionTime is how long an endpoint is ejected the first time. Defaults to 30s.
+	// +optional
+	BaseEjectionTime *metav1.Duration `json:"baseEjectionTime,omitempty"`
+
+	// MaxEjectionPercent bounds the share of endpoints that may be ejected. Istio's
+	// default is 10, which can leave a caller on a dead Member when most of its
+	// endpoints are that Member's.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	// +optional
+	MaxEjectionPercent *int32 `json:"maxEjectionPercent,omitempty"`
 }
 
 type CattleGSLB struct {
@@ -550,7 +679,7 @@ type CattleSetStatus struct {
 	// Conditions: Available, Progressing, PostureConverged, FailoverInProgress,
 	// LeaseAccessible, Admitted, OrderingConfigured, DependenciesReady,
 	// GroupBlocked, DataTierStalled, SwitchoverInProgress, CapacityHeld,
-	// GateAgentStale, DependenciesSynced.
+	// GateAgentStale, DependenciesSynced, AdoptionComplete, SitesHealthy.
 	// +optional
 	// +patchMergeKey=type
 	// +patchStrategy=merge
@@ -564,9 +693,15 @@ type CattleSetStatus struct {
 
 // Condition types surfaced on CattleSetStatus.
 const (
-	ConditionAvailable          = "Available"
-	ConditionProgressing        = "Progressing"
-	ConditionPostureConverged   = "PostureConverged"
+	ConditionAvailable        = "Available"
+	ConditionProgressing      = "Progressing"
+	ConditionPostureConverged = "PostureConverged"
+	// ConditionAdoptionComplete turns True once, the first time every Member site
+	// has been ready at its desired count, and stays True. Until then the
+	// incumbent site of a distribution flip is kept at full replicas; after it, a
+	// site that is not ready (a scale-up, a rollout, a returning DC) never moves
+	// the incumbent.
+	ConditionAdoptionComplete   = "AdoptionComplete"
 	ConditionFailoverInProgress = "FailoverInProgress"
 	ConditionLeaseAccessible    = "LeaseAccessible"
 
@@ -647,6 +782,14 @@ type CattleSiteStatus struct {
 	Updated int32 `json:"updated"`
 	// +optional
 	Revision string `json:"revision,omitempty"`
+	// ProvenRevision is the last template revision this site ran with at least
+	// one available pod and no pod of an older revision. It is kept only while
+	// topology.standbyCanary is set, and is what lets a canary survive a
+	// controller restart or a leader change: the standby goes back to zero
+	// replicas only after this is recorded, and a revision any site has proven is
+	// never canaried again (a rollback to the serving revision is not held up).
+	// +optional
+	ProvenRevision string `json:"provenRevision,omitempty"`
 	// Admitted is true while the site's Service selects endpoints.
 	// +optional
 	Admitted bool `json:"admitted,omitempty"`

@@ -130,6 +130,20 @@ func ComputePosture(in PostureInput) map[string]SiteDesired {
 	return out
 }
 
+// activeActiveBase is each Member's weighted share of Replicas before any surge.
+func activeActiveBase(in PostureInput, members []string) map[string]int32 {
+	weights := make([]int32, len(members))
+	for i, c := range members {
+		weights[i] = weightFor(c, in.Distribution)
+	}
+	base := largestRemainder(in.Replicas, weights)
+	out := make(map[string]int32, len(members))
+	for i, c := range members {
+		out[c] = base[i]
+	}
+	return out
+}
+
 func computeActiveActive(in PostureInput, members []string, out map[string]SiteDesired) {
 	if len(members) == 0 {
 		return
@@ -139,10 +153,10 @@ func computeActiveActive(in PostureInput, members []string, out map[string]SiteD
 	for i, c := range members {
 		weights[i] = weightFor(c, in.Distribution)
 	}
-	base := largestRemainder(in.Replicas, weights)
-	baseByCluster := map[string]int32{}
+	baseByCluster := activeActiveBase(in, members)
+	base := make([]int32, len(members))
 	for i, c := range members {
-		baseByCluster[c] = base[i]
+		base[i] = baseByCluster[c]
 	}
 
 	// Sum the lost share (stale Members) and the surviving Members.

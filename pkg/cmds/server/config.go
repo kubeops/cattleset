@@ -37,6 +37,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/klog/v2"
 	"kmodules.xyz/client-go/apiextensions"
 	apiworkv1 "open-cluster-management.io/api/work/v1"
@@ -224,6 +225,19 @@ func (c *OperatorConfig) New(ctx context.Context) (manager.Manager, error) {
 			setupLog.Error(err, "unable to create controller", "controller", "GateAgent")
 			os.Exit(1)
 		}
+		// The startup sweep runs on every replica and does not wait for the lease: see
+		// gateagent.Sweeper. It is registered as a runnable that needs no leader
+		// election, so the manager starts it with the first runnables instead of with
+		// the controller, which waits for the lease its dead predecessor may still hold.
+		sweeper, err := newGateSweeper(c.ClientConfig, c.DCName, mgr.GetEventRecorderFor("cattleset-gate-agent"), mgr.Elected())
+		if err != nil {
+			setupLog.Error(err, "unable to create the gate sweep")
+			os.Exit(1)
+		}
+		if err = mgr.Add(sweeper); err != nil {
+			setupLog.Error(err, "unable to add the gate sweep")
+			os.Exit(1)
+		}
 	}
 	// +kubebuilder:scaffold:builder
 
@@ -245,6 +259,21 @@ func (c *OperatorConfig) New(ctx context.Context) (manager.Manager, error) {
 	}
 
 	return mgr, nil
+}
+
+// newGateSweeper builds the startup sweep of the gate agent. It reads and writes
+// through a client of its own that never goes through the manager's cache: the
+// cache's informers start with the controller, after the lease, and the sweep
+// exists to act before that. Its agent shares no state with the controller's.
+func newGateSweeper(cfg *rest.Config, dc string, recorder record.EventRecorder, elected <-chan struct{}) (*gateagent.Sweeper, error) {
+	direct, err := client.New(cfg, client.Options{Scheme: Scheme})
+	if err != nil {
+		return nil, errors.Wrap(err, "building the sweep's client")
+	}
+	return &gateagent.Sweeper{
+		Agent:   &gateagent.Agent{Client: direct, Reader: direct, Recorder: recorder, DC: dc},
+		Elected: elected,
+	}, nil
 }
 
 // cacheOptions scopes what each role watches. The hub controller needs coordination

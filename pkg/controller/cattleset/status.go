@@ -108,6 +108,8 @@ type statusFacts struct {
 	rollout        []rolloutSite
 	rolloutHold    string
 	maxUnavailable int32
+	// canary is the standby sites running a canary pod this pass.
+	canary map[string]bool
 }
 
 // rolloutState says whether every Member site runs its target revision, and if
@@ -134,6 +136,13 @@ func (r *Reconciler) writeStatus(cs *api.CattleSet, f statusFacts) {
 		holder = f.appObs.Holder
 	}
 
+	proven, freshProof := provenRevisions(cs, f.rollout)
+	for _, c := range freshProof {
+		if f.canary[c] {
+			r.event(cs, "Normal", "StandbyCanaryPassed", "the new template ran with an available pod in standby "+c+"; the serving site may take it and the standby returns to its count")
+		}
+	}
+
 	siteStatuses := make([]api.CattleSiteStatus, 0, len(f.sites))
 	var totalReplicas, totalReady, totalUpdated, totalAvailable int32
 	var serving []string
@@ -153,6 +162,7 @@ func (r *Reconciler) writeStatus(cs *api.CattleSet, f statusFacts) {
 			ss.Ready = v.Feedback.ready
 			ss.Updated = v.Feedback.updated
 			ss.Revision = v.Feedback.revision
+			ss.ProvenRevision = proven[site.ClusterName]
 			ss.Healthy = v.Healthy
 			ss.Admitted = v.Admitted
 			ss.AdmissionReason = v.AdmissionReason
@@ -251,7 +261,7 @@ func (r *Reconciler) writeStatus(cs *api.CattleSet, f statusFacts) {
 		setCond(cs, f.now, api.ConditionProgressing, true, "RolloutHeld",
 			"template propagation is held ("+f.rolloutHold+"); sites not on the current revision: "+strings.Join(lagging, ", "))
 	case !rolledOut:
-		setCond(cs, f.now, api.ConditionProgressing, true, "RollingOut", "sites not on the current revision: "+strings.Join(lagging, ", "))
+		setCond(cs, f.now, api.ConditionProgressing, true, "RollingOut", "sites not on the current revision: "+strings.Join(lagging, ", ")+canaryMessage(f.canary))
 	case !converged:
 		setCond(cs, f.now, api.ConditionProgressing, true, "Progressing", "")
 	default:

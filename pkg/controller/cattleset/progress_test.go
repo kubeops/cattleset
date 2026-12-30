@@ -77,7 +77,8 @@ func (h *harness) spokeDeployment(cluster, revision, progressing string, updated
 	}
 	cur := mw.Status.ResourceStatus.Manifests[0].StatusFeedbacks.Values
 	for _, v := range cur {
-		if v.Name == feedbackAdmission || v.Name == feedbackHeartbeat {
+		switch v.Name {
+		case feedbackAdmission, feedbackHeartbeat, feedbackUID, feedbackSpecReplicas, feedbackReplicasClaim:
 			vals = append(vals, v)
 		}
 	}

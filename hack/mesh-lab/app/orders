@@ -1,0 +1,18 @@
+#!/bin/sh
+# The lab application: a CGI script behind busybox httpd.
+#   /cgi-bin/orders            who answered: the site (from the node name), the pod, the serving label
+#   /cgi-bin/orders?write      insert a row into orders-db with the answering site, return the row
+#   /cgi-bin/orders?count      rows the database behind DB_HOST holds, per writer site
+# The site comes from the node name (cattleset-<site>-control-plane) because the pod
+# template is one spec for every site and cannot carry a per-cluster value.
+echo "Content-type: text/plain"
+echo
+. /www/env
+SITE=$(echo "$NODE_NAME" | sed 's/^cattleset-//; s/-control-plane$//')
+export PGPASSWORD="$DB_PASSWORD" PGCONNECT_TIMEOUT=3
+PSQL="psql -h $DB_HOST -U postgres -At"
+case "$QUERY_STRING" in
+write) $PSQL -c "insert into writes(site, pod) values ('$SITE', '$HOSTNAME') returning 'wrote id=' || id || ' site=$SITE'" 2>&1 | head -1 ;;
+count) $PSQL -c "select site || '=' || count(*) from writes group by site order by site" 2>&1 ;;
+*) echo "site=$SITE pod=$HOSTNAME serving=$(cat /etc/podinfo/serving 2>/dev/null)" ;;
+esac

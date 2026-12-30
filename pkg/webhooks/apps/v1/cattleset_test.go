@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	kmapi "kmodules.xyz/client-go/api/v1"
+	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 func baseCattleSet() *api.CattleSet {
@@ -602,11 +603,34 @@ func TestValidateRules(t *testing.T) {
 			cs.Spec.Selector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: "tier", Operator: metav1.LabelSelectorOpExists}}
 			return cs
 		}, good, ""},
-		{"an Istio network is not implemented", func() *api.CattleSet {
+		{"an Istio network is accepted", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
 			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), Network: &api.CattleNetwork{Type: "Istio"}}
 			return cs
+		}, good, ""},
+		{"an unknown network type is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), Network: &api.CattleNetwork{Type: "Cilium"}}
+			return cs
 		}, good, "network.type"},
+		{"Istio settings under another type are rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), Network: &api.CattleNetwork{Istio: &api.CattleIstio{}}}
+			return cs
+		}, good, "istio is only allowed when type is Istio"},
+		{"a Gslb without an HTTPRoute is rejected", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), GSLB: &api.CattleGSLB{Host: "s.example.com"}}
+			return cs
+		}, good, "traffic.gslb needs traffic.httpRoute"},
+		{"a Gslb with an HTTPRoute is accepted", func() *api.CattleSet {
+			cs := herd(api.CattleModeAuto)
+			cs.Spec.Traffic = &api.CattleTraffic{
+				ServiceName: "s", Ports: httpPorts(), GSLB: &api.CattleGSLB{Host: "s.example.com"},
+				HTTPRoute: &api.CattleHTTPRoute{ParentRefs: []gwv1.ParentReference{{Name: "gw"}}},
+			}
+			return cs
+		}, good, ""},
 		{"network None is accepted", func() *api.CattleSet {
 			cs := herd(api.CattleModeAuto)
 			cs.Spec.Traffic = &api.CattleTraffic{ServiceName: "s", Ports: httpPorts(), Network: &api.CattleNetwork{Type: "None"}}
@@ -774,6 +798,21 @@ func TestWarnings(t *testing.T) {
 	plain.Spec.Template.Spec.ServiceAccountName = "default"
 	if w := WarnCattleSet(plain, resolvedRefs{pp: policyWithGroup("orders-app", "dc-a", "dc-b"), group: dbGroup()}, false); has(w, "ServiceAccount/default") {
 		t.Errorf("the default ServiceAccount exists everywhere: %v", w)
+	}
+
+	// standbyCanary only means something for a pilot light.
+	cs = herd(api.CattleModeActivePassive)
+	cs.Spec.Topology.StandbyCanary, cs.Spec.Topology.StandbyReplicas = true, ptr.To[int32](0)
+	if w := WarnCattleSet(cs, resolvedRefs{pp: policyWithGroup("orders-app", "dc-a", "dc-b"), group: dbGroup()}, false); has(w, "standbyCanary") {
+		t.Errorf("a pilot light with the canary must not warn: %v", w)
+	}
+	cs.Spec.Topology.StandbyReplicas = ptr.To[int32](2)
+	if w := WarnCattleSet(cs, resolvedRefs{pp: policyWithGroup("orders-app", "dc-a", "dc-b"), group: dbGroup()}, false); !has(w, "standbyReplicas is 0") {
+		t.Errorf("a canary on a warm standby must warn: %v", w)
+	}
+	cs.Spec.Topology.Mode = api.CattleModeActiveActive
+	if w := WarnCattleSet(cs, resolvedRefs{pp: policyWithGroup("orders-app", "dc-a", "dc-b"), group: dbGroup()}, false); !has(w, "ActivePassive only") {
+		t.Errorf("a canary on ActiveActive must warn: %v", w)
 	}
 
 	// A non-distributed herd on an Arbiter hub.

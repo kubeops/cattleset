@@ -1,0 +1,22 @@
+# The platform team's objects, applied on every Member that serves or may serve. KubeSlice's
+# controller labels the orders namespace itself (kubeslice.io/slice, kubeslice.io/inject) once the
+# SliceConfig lists it; CattleSet does not render those labels and does not touch them.
+# The database namespace (db) is NOT in the SliceConfig.
+apiVersion: networking.kubeslice.io/v1beta1
+kind: ServiceExport
+metadata:
+  name: orders-api
+  namespace: orders
+spec:
+  slice: demo
+  # A ServiceExport selects pods by label in its own namespace. It does not select the
+  # Service, so the gate on the Service does not apply to it. The second label is the one
+  # the gate agent puts on a pod (true while the site is admitted, false when closed), and it
+  # is what keeps a closed site's pods out of the slice's DNS answer.
+  selector:
+    matchLabels:
+      app: orders-api
+      apps.k8s.appscode.com/serving: "true"
+  ingressEnabled: false
+  ports:
+    - { name: http, containerPort: 8080, protocol: TCP }

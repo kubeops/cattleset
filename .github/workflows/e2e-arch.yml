@@ -1,0 +1,130 @@
+name: e2e-arch
+
+# Runs a reference architecture of design/ on real kind clusters with real OCM, the hub controller and
+# gate agents built from the checkout, and the design's own manifests, and fails on a violation of what
+# the design says (hack/e2e-arch.sh, TEST.md). Started by hand: pick one architecture, or "all" to run every
+# one as its own job (a failure in one does not stop or hide the others). Kept out of ci.yml, like
+# e2e-kind.yml, so the CI job list stays in parity with kubeops.dev/petset (hack/structure-parity.sh).
+#
+# To add a case: a line in hack/e2e-arch/cases.txt, an option below, and hack/e2e-arch/case-NAME.sh.
+# `hack/e2e-arch.sh check` (the plan job runs it) fails until the three agree.
+
+on:
+  workflow_dispatch:
+    inputs:
+      architecture:
+        description: 'The reference architecture to run, or all of them (one job each). anycast runs design 09 with MetalLB and with Cilium, two jobs'
+        type: choice
+        default: all
+        options:
+          - all
+          - hot-standby
+          - warm-standby
+          - pilot-light
+          - active-active
+          - mutual-dr
+          - istio
+          - kubeslice
+          - k8gb-gslb
+          - anycast
+          - anycast-metallb
+          - anycast-cilium
+
+permissions:
+  contents: read
+
+env:
+  E2E_OUT: ${{ github.workspace }}/e2e-out
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Check that the case list, the case files and the choice list agree
+        run: ./hack/e2e-arch.sh check
+
+      - name: Select the cases
+        id: matrix
+        env:
+          ARCHITECTURE: ${{ inputs.architecture }}
+        run: |
+          matrix=$(./hack/e2e-arch.sh list --json | jq -c --arg a "$ARCHITECTURE" '{include: map(select($a == "all" or .name == $a or (.name | startswith($a + "-"))))}')
+          if [ "$(jq '.include | length' <<<"$matrix")" -eq 0 ]; then
+            echo "no case is called '$ARCHITECTURE'" >&2
+            exit 1
+          fi
+          echo "matrix=$matrix" >>"$GITHUB_OUTPUT"
+          jq -r '.include[] | "- " + .name + " (design " + .doc + ", " + .platform + ", " + (.timeout | tostring) + " min)"' <<<"$matrix" >>"$GITHUB_STEP_SUMMARY"
+
+  e2e:
+    name: ${{ matrix.name }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Set up Go 1.27
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27'
+
+      # A standard runner is 4 vCPUs, 16 GB of memory and a 14 GB disk with about 30 GB free on /. Three kind
+      # clusters, OCM, and for istio, kubeslice, k8gb-gslb and the anycast cases a mesh, a slice, a DNS stack or
+      # a BGP router with its speakers need most of the memory and about 8 GB of images; the preinstalled
+      # toolchains are the cheapest place to find the disk.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
+      # kind runs one kubelet, containerd and several controllers per node, each holding inotify instances; the
+      # default of 128 instances per user ran out with three clusters, OCM and a gateway (kube-proxy and MetalLB
+      # failed with "too many open files"). hack/e2e-arch.sh refuses to start below its minimum.
+      - name: Raise the inotify limits
+        run: |
+          sudo sysctl -w fs.inotify.max_user_instances=1280 fs.inotify.max_user_watches=655360
+          sysctl fs.inotify.max_user_instances fs.inotify.max_user_watches
+          nproc
+          free -m
+
+      # The k8gb case asks the resolver and the CoreDNS servers with dig. The runner image has not always carried it.
+      - name: Install dig
+        if: ${{ matrix.platform == 'k8gb' }}
+        run: |
+          command -v dig >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends dnsutils; }
+          dig -v
+
+      - name: Install the pinned kind, kubectl and helm
+        run: |
+          bin=$(./hack/e2e-arch/install-tools.sh)
+          echo "$bin" >>"$GITHUB_PATH"
+
+      - name: Run hack/e2e-arch.sh ${{ matrix.name }}
+        env:
+          CASE: ${{ matrix.name }}
+        run: ./hack/e2e-arch.sh "$CASE"
+
+      - name: Upload the logs and the cluster dumps
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-arch-${{ matrix.name }}
+          path: ${{ env.E2E_OUT }}
+          retention-days: 14
+          if-no-files-found: warn
+
+      # The script deletes its clusters on every exit it can handle; a cancelled or timed out job is killed, and
+      # this step is what removes the clusters then.
+      - name: Delete the clusters
+        if: ${{ always() }}
+        run: ./hack/e2e-arch.sh clean

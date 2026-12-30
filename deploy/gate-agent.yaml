@@ -91,7 +91,9 @@ subjects:
 # The agent decides whether this DC takes traffic. It must not be preempted or
 # evicted ahead of the applications it gates. (Priority does not order container
 # starts after a node reboot: until the agent's first pass, a restarted DC keeps
-# the admission it had when it went down.)
+# the admission it had when it went down. That first pass is the startup sweep,
+# which closes what is open and not admitted without waiting for the leader
+# lease; it cannot run before the CNI does.)
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
 metadata:

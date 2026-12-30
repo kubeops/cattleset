@@ -1,0 +1,117 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: orders
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orders-api-config
+  namespace: orders
+data:
+  LOG_LEVEL: info
+  DB_HOST: orders-db.db.svc.cluster.local
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: orders-api-db-credentials
+  namespace: orders
+type: Opaque
+stringData:
+  # Placeholder. A synced Secret is copied into a ManifestWork on the hub, so whoever
+  # can read ManifestWorks there can read it; real values come from a secret manager.
+  password: change-me
+---
+# The application's own FailoverGroup. It dependsOn the data tier's group, which is what
+# makes the application follow the database: ordering comes from dr-controlplane.
+apiVersion: apps.k8s.appscode.com/v1
+kind: FailoverGroup
+metadata:
+  name: orders-app
+spec:
+  dependsOn: [orders-db]
+---
+# The same Member and Arbiter clusters as the data tier. replicaIndices is not
+# meaningful for an application and stays empty.
+apiVersion: apps.k8s.appscode.com/v1
+kind: PlacementPolicy
+metadata:
+  name: orders-app-geo
+spec:
+  clusterSpreadConstraint:
+    distributionRules:
+      - { clusterName: dc-a, replicaIndices: [], role: Member }
+      - { clusterName: dc-b, replicaIndices: [], role: Member }
+      # The third vote: the stretched OCM hub. It runs no application pods.
+      - { clusterName: arbiter, replicaIndices: [], role: Arbiter }
+    failoverPolicy:
+      mode: TwoDC
+      failoverGroupRef: { name: orders-app }
+---
+apiVersion: apps.k8s.appscode.com/v1
+kind: CattleSet
+metadata:
+  name: orders-api
+  namespace: orders
+spec:
+  distributed: true
+  replicas: 6
+  selector:
+    matchLabels: { app: orders-api }
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  template:
+    metadata:
+      labels: { app: orders-api }
+    spec:
+      containers:
+        - name: api
+          image: harbor.local/orders/api:2.4.1
+          ports:
+            - { name: http, containerPort: 8080 }
+          envFrom:
+            - configMapRef: { name: orders-api-config }
+          env:
+            - { name: SERVING_FILE, value: /etc/podinfo/serving }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: orders-api-db-credentials, key: password } }
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          # Readiness must not depend on the database: a standby site's database Service
+          # has no endpoints, and admission, not readiness, keeps traffic out of it.
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /livez, port: http }
+          volumeMounts:
+            - { name: podinfo, mountPath: /etc/podinfo }
+      volumes:
+        # The gate agent labels the pods apps.k8s.appscode.com/serving=true|false. The
+        # application watches this file and closes long-lived connections when it turns
+        # false: closing a Service stops new connections only.
+        - name: podinfo
+          downwardAPI:
+            items:
+              - { path: serving, fieldRef: { fieldPath: "metadata.labels['apps.k8s.appscode.com/serving']" } }
+  podPlacementPolicy: { name: orders-app-geo }
+  topology:
+    mode: ActivePassive
+    standbyReplicas: 2          # a small copy runs in the standby DC; the autoscaler grows it on failover
+  autoscaling:                  # one HorizontalPodAutoscaler per site; its floor follows the posture
+    maxReplicas: 20
+  admission:
+    minReadyReplicas: 2
+  syncResources:
+    - { kind: ConfigMap, name: orders-api-config }
+    - { kind: Secret, name: orders-api-db-credentials }
+  traffic:
+    serviceName: orders-api
+    ports:
+      - { name: http, port: 80, targetPort: http }
+    gslb: { host: orders-api.example.com, ttlSeconds: 30 }
+    httpRoute:
+      parentRefs:
+        - { name: public-gw, namespace: gateway, sectionName: https }
