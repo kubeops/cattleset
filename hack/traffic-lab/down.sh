@@ -19,7 +19,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 "$ML/drc.sh" stop 2>/dev/null || true
 for c in dc-a dc-b hub; do kind delete cluster --name "${PFX}$c" >/dev/null 2>&1 || true; done
-for n in $(docker ps -a --format '{{.Names}}' | grep '^cattleset-traffic-lab-' || true); do docker rm -f "$n" >/dev/null; done
+for n in $(docker ps -a --format '{{.Names}}' | grep "^${PFX}lab-" || true); do docker rm -f "$n" >/dev/null; done
 rm -rf "$LAB/state"
 if [[ -n ${ALL:-} ]]; then
     docker network rm "$NET" >/dev/null 2>&1 || true

@@ -27,10 +27,8 @@
 
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
-ROUTER=cattleset-traffic-lab-router
-ROUTER_IP=172.31.0.250
-VIP=${VIP:-10.200.0.10}
-FRR_IMAGE=quay.io/frrouting/frr:10.3.0
+# ROUTER, ROUTER_IP, CLIENT_PFX, CLIENTS and VIP come from ../env.sh; hack/e2e-arch sets them (and FRR_IMAGE, to a digest) for its run.
+FRR_IMAGE=${FRR_IMAGE:-quay.io/frrouting/frr:10.3.0}
 CLIENT_IMAGE=$APP_IMAGE
 
 node_ip() { docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "${PFX}$1-control-plane"; }
@@ -86,15 +84,15 @@ CFG
         docker rm -f "$ROUTER" >/dev/null 2>&1 || true
         docker run -d --name "$ROUTER" --network "$NET" --ip "$ROUTER_IP" --cap-add NET_ADMIN --cap-add SYS_ADMIN \
             -v "$LAB/frr/daemons:/etc/frr/daemons:ro" -v "$LAB/frr/frr.conf:/etc/frr/frr.conf:ro" "$FRR_IMAGE" >/dev/null
-        for i in 1 2; do
-            docker rm -f "cattleset-traffic-lab-client-$i" >/dev/null 2>&1 || true
-            docker run -d --name "cattleset-traffic-lab-client-$i" --network "$NET" --cap-add NET_ADMIN "$CLIENT_IMAGE" sleep infinity >/dev/null
-            docker exec "cattleset-traffic-lab-client-$i" ip route add "$VIP/32" via "$ROUTER_IP"
+        for i in $(seq 1 "$CLIENTS"); do
+            docker rm -f "$CLIENT_PFX$i" >/dev/null 2>&1 || true
+            docker run -d --name "$CLIENT_PFX$i" --network "$NET" --cap-add NET_ADMIN "$CLIENT_IMAGE" sleep infinity >/dev/null
+            docker exec "$CLIENT_PFX$i" ip route add "$VIP/32" via "$ROUTER_IP"
         done
         echo "router $ROUTER_IP: ip_forward=$(docker exec "$ROUTER" cat /proc/sys/net/ipv4/ip_forward)"
         ;;
     down)
-        for c in "$ROUTER" cattleset-traffic-lab-client-1 cattleset-traffic-lab-client-2; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+        for c in "$ROUTER" $(seq -f "$CLIENT_PFX%g" 1 "$CLIENTS"); do docker rm -f "$c" >/dev/null 2>&1 || true; done
         ;;
     routes)
         docker exec "$ROUTER" vtysh -c 'show bgp summary' -c "show ip route $VIP/32" 2>&1

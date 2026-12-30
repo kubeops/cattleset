@@ -23,13 +23,12 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
 STACK=${STACK:-anycast}
 source "$TL/lib.sh"
-VIP=${VIP:-10.200.0.10}
 URL=http://$VIP/cgi-bin/orders
 
 clients_start() { # NAME SECONDS
     LOOP_PIDS=()
-    for i in 1 2; do
-        docker exec -i "cattleset-traffic-lab-client-$i" bash -s "$URL" "$2" 0.1 <"$ML/loop.sh" >"$OUT/$1-client$i.txt" 2>/dev/null &
+    for i in $(seq 1 "$CLIENTS"); do
+        docker exec -i "$CLIENT_PFX$i" bash -s "$URL" "$2" 0.1 <"$ML/loop.sh" >"$OUT/$1-client$i.txt" 2>/dev/null &
         LOOP_PIDS+=($!)
     done
 }
@@ -39,7 +38,7 @@ clients_report() {
 
 # paths: what the router has for the shared address, as next hop and AS path
 paths() {
-    docker exec cattleset-traffic-lab-router vtysh -c "show ip bgp $VIP/32" 2>&1 | grep -E "^\s+[0-9]|from|Last update|multipath|best" | sed 's/^/    /'
+    docker exec "$ROUTER" vtysh -c "show ip bgp $VIP/32" 2>&1 | grep -E "^\s+[0-9]|from|Last update|multipath|best" | sed 's/^/    /'
 }
 
 phase_paths() {
@@ -58,7 +57,7 @@ phase_policy() {
         echo "  dc-b Service: eTP=$(k dc-b -n orders get svc orders-api -o jsonpath='{.spec.externalTrafficPolicy} lb={.status.loadBalancer.ingress[0].ip}') endpoints=$(k dc-b -n orders get endpointslice -l kubernetes.io/service-name=orders-api -o json | jq '[.items[].endpoints[]?]|length')"
         echo "  router paths for $VIP:"
         paths
-        echo "  a request from a client: $(docker exec cattleset-traffic-lab-client-1 curl -s -m 3 -w ' [%{http_code}]' "$URL")"
+        echo "  a request from a client: $(docker exec "${CLIENT_PFX}1" curl -s -m 3 -w ' [%{http_code}]' "$URL")"
     done
     kh -n orders patch cattleset orders-api --type=merge -p '{"spec":{"traffic":{"service":null}}}' >/dev/null
     sleep 15

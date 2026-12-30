@@ -20,11 +20,10 @@
 
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
-VIP=${VIP:-10.200.0.10}
 end=$((SECONDS + ${1:-150}))
 while ((SECONDS < end)); do
     t=${EPOCHREALTIME/./}
-    hops=$(docker exec cattleset-traffic-lab-router vtysh -c "show ip route $VIP/32" 2>/dev/null | grep -oE '^ +\* 172\.31\.0\.[0-9]+' | tr -d '* ' | sort -u | tr '\n' ' ' || true)
+    hops=$(docker exec "$ROUTER" vtysh -c "show ip route $VIP/32" 2>/dev/null | grep -oE '^ +\* [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | tr -d '* ' | sort -u | tr '\n' ' ' || true)
     echo "${t:0:${#t}-3} ${hops:-none}"
     sleep 0.5
 done

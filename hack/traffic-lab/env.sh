@@ -28,6 +28,16 @@ export POOL_PREFIX=${POOL_PREFIX:-172.31.255}
 # the edge DNS server and the clients' resolver of hack/traffic-lab/k8gb, on the lab network
 export BIND_IP=${BIND_IP:-172.31.0.53}
 export RESOLVER_IP=${RESOLVER_IP:-172.31.0.54}
+# the router of hack/traffic-lab/anycast and the clients behind it: its address on the lab network (the peerAddress of the
+# design's BGP objects, which anycast/metallb.sh and anycast/cilium.sh rewrite to this), and the names of its containers,
+# which follow PFX like every other container of a lab
+export ROUTER_IP=${ROUTER_IP:-172.31.0.250}
+export ROUTER=${ROUTER:-${PFX}lab-router}
+export CLIENT_PFX=${CLIENT_PFX:-${PFX}lab-client-}
+export VIP=${VIP:-10.200.0.10}
+# how many client containers router.sh starts behind the router. The router sends each flow down one of its paths by a hash of the
+# addresses, so a check that "nothing reached the other Member" needs several source addresses to be sure it looked at both paths
+export CLIENTS=${CLIENTS:-2}
 TL=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ML=$TL/../mesh-lab
 source "$ML/lib.sh"

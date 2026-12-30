@@ -16,7 +16,9 @@
 
 # Cilium's BGP control plane on both Members of the traffic lab, peering with the FRR
 # router: the platform's objects of design/manifests/09-anycast-bgp/cilium/20-cilium.yaml,
-# with the one difference between the Members (localASN) applied. Needs a lab built with
+# with the one difference between the Members (localASN) applied, and the router's address
+# (the manifest names the traffic lab's, 172.31.0.250; ROUTER_IP is the lab's own, the same by
+# default). Needs a lab built with
 # CNI_CILIUM=1 NO_METALLB=1 hack/traffic-lab/base.sh (Cilium is the CNI and replaces
 # kube-proxy) and router.sh up.
 #
@@ -28,11 +30,11 @@ F=$ROOT/design/manifests/09-anycast-bgp/cilium/20-cilium.yaml
 for dc in "${DCS[@]}"; do
     asn=64513
     [[ $dc == dc-b ]] && asn=64514
-    sed "s/localASN: 64513/localASN: $asn/" "$F" | k "$dc" apply -f - >/dev/null
+    sed -e "s/localASN: 64513/localASN: $asn/" -e "s/peerAddress: 172.31.0.250/peerAddress: $ROUTER_IP/" "$F" | k "$dc" apply -f - >/dev/null
 done
 for i in $(seq 1 30); do
-    n=$(docker exec cattleset-traffic-lab-router vtysh -c 'show bgp summary' 2>/dev/null | grep -cE '^172\.31\.0\.[0-9]+ .* [0-9]+ +[0-9]+ +[0-9]+ ' || true)
-    [[ $n -ge 2 ]] && break
+    n=$(docker exec "$ROUTER" vtysh -c 'show bgp summary json' 2>/dev/null | jq '[.ipv4Unicast.peers[]? | select(.state == "Established")] | length' 2>/dev/null || echo 0)
+    [[ ${n:-0} -ge 2 ]] && break
     sleep 3
 done
-docker exec cattleset-traffic-lab-router vtysh -c 'show bgp summary' 2>/dev/null
+docker exec "$ROUTER" vtysh -c 'show bgp summary' 2>/dev/null

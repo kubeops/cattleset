@@ -16,8 +16,9 @@
 
 # MetalLB in BGP mode on both Members of the traffic lab, peering with the FRR router:
 # the platform's objects of design/manifests/09-anycast-bgp/metallb/20-metallb.yaml, with
-# the one difference between the Members (myASN) applied. The L2 pool the base created for
-# the lab's other LoadBalancers stays.
+# the one difference between the Members (myASN) applied, and the router's address (the
+# manifest names the traffic lab's, 172.31.0.250; ROUTER_IP is the lab's own, the same by
+# default). The L2 pool the base created for the lab's other LoadBalancers stays.
 #
 #   hack/traffic-lab/anycast/metallb.sh      (after base.sh and router.sh up)
 
@@ -27,9 +28,9 @@ F=$ROOT/design/manifests/09-anycast-bgp/metallb/20-metallb.yaml
 for dc in "${DCS[@]}"; do
     asn=64513
     [[ $dc == dc-b ]] && asn=64514
-    sed "s/myASN: 64513/myASN: $asn/" "$F" | k "$dc" apply -f - >/dev/null
+    sed -e "s/myASN: 64513/myASN: $asn/" -e "s/peerAddress: 172.31.0.250/peerAddress: $ROUTER_IP/" "$F" | k "$dc" apply -f - >/dev/null
 done
 for dc in "${DCS[@]}"; do
     wait_for "$dc: the BGP session with the router is established" 90 bash -c "kubectl --context kind-${PFX}$dc -n metallb-system logs ds/speaker -c speaker --tail=200 2>/dev/null | grep -q 'BGP session established'"
 done
-docker exec cattleset-traffic-lab-router vtysh -c 'show bgp summary'
+docker exec "$ROUTER" vtysh -c 'show bgp summary'

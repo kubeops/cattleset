@@ -80,6 +80,11 @@ CFG
     kind create cluster --name "$name" --config "$LAB/kind-$c.yaml" ${CNI_CALICO:+--wait 0s} ${CNI_CILIUM:+--wait 0s} >/dev/null
     if [[ -n $CNI_CILIUM ]]; then
         [[ -f $LAB/dl/cilium-$CILIUM_VERSION.tgz ]] || helm pull cilium --repo https://helm.cilium.io --version "$CILIUM_VERSION" -d "$LAB/dl" >/dev/null
+        # CILIUM_CHART_SHA256 (hack/e2e-arch sets it) refuses a chart that is not the pinned one
+        if [[ -n ${CILIUM_CHART_SHA256:-} ]] && ! echo "$CILIUM_CHART_SHA256  $LAB/dl/cilium-$CILIUM_VERSION.tgz" | sha256sum -c --status; then
+            echo "the Cilium chart $LAB/dl/cilium-$CILIUM_VERSION.tgz does not match the pinned SHA-256 $CILIUM_CHART_SHA256" >&2
+            exit 1
+        fi
         helm --kube-context "kind-$name" upgrade --install cilium "$LAB/dl/cilium-$CILIUM_VERSION.tgz" -n kube-system \
             --set ipam.mode=kubernetes --set kubeProxyReplacement=true --set "k8sServiceHost=$name-control-plane" --set k8sServicePort=6443 \
             --set bgpControlPlane.enabled=true --set operator.replicas=1 --set hubble.enabled=false --set envoy.enabled=false \

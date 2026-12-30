@@ -8,6 +8,12 @@ named `cattleset-traffic-*`, containers named `cattleset-traffic-lab-*` and the 
 `cattleset-traffic`, uses a private kubeconfig (`$LAB/kubeconfig`, `LAB` defaults to
 `~/cattleset-traffic-lab`) and never touches other clusters or containers.
 
+Every name is taken from the environment, and the defaults are the ones above, so another harness can run the same scripts
+under its own names: `PFX`, `NET`, `SUBNET`, `LAB`, `POOL_PREFIX`, `BIND_IP` and `RESOLVER_IP` (see `env.sh`), and for the
+anycast scripts `ROUTER_IP` (the router's address on the lab network, which `anycast/metallb.sh` and `anycast/cilium.sh`
+write into the design's BGP objects in place of 172.31.0.250), `ROUTER` and `CLIENT_PFX` (the containers, which start with
+`PFX`), `VIP` and `FRR_IMAGE`. `hack/e2e-arch.sh` does so for its anycast cases (TEST.md).
+
 Two kind clusters, not three: this host allows 128 inotify instances to the user that runs the kind nodes,
 and three clusters with OCM and a hub controller used all of them (kube-proxy and MetalLB then failed with
 "too many open files"). The OCM hub and the CattleSet controller therefore run on `dc-b` (`HUBDC=dc-b`),
