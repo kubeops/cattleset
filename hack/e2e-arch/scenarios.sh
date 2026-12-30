@@ -217,6 +217,63 @@ ap_steady() {
     assert_eq "application requests answered by $closed's pods during the run (the closed site)" "$(($(app_requests "$closed") - b0))" 0
 }
 
+# revoked_events DC: how many times the gate agent of DC has recorded that it closed the herd's Service (events aggregate, so the counts are summed)
+revoked_events() {
+    k "$1" --request-timeout=15s -n "$H_NS" get events --field-selector "reason=SiteRevoked,involvedObject.name=$H_SVC" -o json 2>/dev/null |
+        jq '[.items[] | .count // 1] | add // 0'
+}
+
+gate_lease_holder() { k "$1" --request-timeout=10s -n cattleset-system get lease cattleset-gate-agent.k8s.appscode.com -o jsonpath='{.spec.holderIdentity}'; }
+gate_lease_moved() { [[ -n $(gate_lease_holder "$1") && $(gate_lease_holder "$1") != "$2" ]]; }
+# a rolled-out agent that stopped gracefully released its lease, so right after a rollout nobody may hold it for a moment
+gate_lease_held() { [[ -n $(gate_lease_holder "$1") ]]; }
+
+# ap_agent_restart ACTIVE: a routine restart of the gate agent of the serving Member does not take the site down. The agent is
+# rolled (an upgrade), and then the replica that holds the lease is killed without releasing it (a crash, the standby takes the lease
+# after its duration): at no moment may the serving site's Service lose its endpoints, close, or record a revoke, and no request
+# of a client that reaches the site may fail. The restarted agent's startup sweep closes a Service whose facts say it is not
+# admitted; this is the other half of that contract, that it leaves an admitted one alone.
+ap_agent_restart() {
+    local active=${1:-dc-a} closed name sample t0 n0 n1 holder pod f total okn bad end zero
+    closed=$(other_dc "$active")
+    name=agent-restart-$H_CS-$active
+    phase "the gate agent of $active restarts (an upgrade) and then its leader is killed (a crash), under load: the serving site never closes"
+    sample=$OUT/$name-eps.txt
+    n0=$(revoked_events "$active")
+    sampler_start "$sample"
+    clients_start "$name"
+    sleep 5
+    t0=$(ms)
+    k "$active" -n cattleset-system rollout restart deploy/cattleset-gate-agent >/dev/null
+    eventually "the gate agent of $active has rolled out" "$T_POD" k "$active" -n cattleset-system rollout status deploy/cattleset-gate-agent --timeout=5s
+    eventually "a replica of the gate agent of $active holds the lease" "$T_GATE" gate_lease_held "$active"
+    holder=$(gate_lease_holder "$active")
+    pod=${holder%%_*}
+    note "the replica that holds the lease is $pod; it is killed without releasing the lease"
+    k "$active" -n cattleset-system delete pod "$pod" --grace-period=0 --force >/dev/null 2>&1
+    eventually "the other replica holds the lease" "$T_GATE" gate_lease_moved "$active" "$holder"
+    sleep 8
+    end=$(ms)
+    loops_stop
+    sampler_stop "$sample"
+    ((($(wc -l <"$sample")) > 30)) || die "the endpoint sampler wrote $(wc -l <"$sample") samples: it did not run"
+    zero=$(awk -v c="$(col_of "$active")" -v a="$t0" '$1 >= a && $c == 0 {n++} END {print n + 0}' "$sample")
+    assert_eq "samples (every 0.3 s) in which the serving Member $active had no ready endpoint while its gate agent was restarted" "$zero" 0
+    assert "$active's Service is still open" svc_admitted "$active"
+    assert "$active's Service still says Admitted" svc_reason_is "$active" Admitted
+    n1=$(revoked_events "$active")
+    assert_eq "revokes the gate agent recorded for $active's Service during the restart" "$((n1 - n0))" 0
+    for f in $(client_files "$name"); do
+        [[ $(client_rule "$f" "$active") == serve ]] || continue
+        total=$(loop_total "$f" "$t0" "$end")
+        ((total >= CHECK_MIN_REQUESTS)) || die "$(basename "$f" .txt): only $total requests in the restart (want $CHECK_MIN_REQUESTS): the loop stopped early"
+        okn=$(loop_count "$f" "$(SITE_OF "$active")" "$t0" "$end")
+        bad=$((total - okn))
+        assert_eq "$(basename "$f" .txt): requests of $total not answered by $active while its gate agent was restarted and its leader killed" "$bad" 0
+    done
+    expect_state "$active"
+}
+
 # ap_planned FROM TO: dr-controlplane's planned switchover, played in its order, under load.
 ap_planned() {
     local from=$1 to=$2 name=planned-$H_CS-$1-$2 sample tm closed_at done_at
@@ -316,6 +373,7 @@ ap_restore() {
 # the whole lifecycle of an active-passive case
 ap_lifecycle() {
     ap_steady
+    if [[ ${AP_AGENT_RESTART:-1} == 1 ]]; then ap_agent_restart dc-a; fi
     ap_planned dc-a dc-b
     ap_planned dc-b dc-a
     ap_kill dc-a dc-b

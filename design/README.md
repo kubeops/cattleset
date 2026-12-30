@@ -99,6 +99,7 @@ Each has a regression test; the evidence is in the report that accompanies the c
 ## Limits not fixed
 
 - Two herds sharing a synced object: the `herd` label shows the last writer.
+- A site that returns from a power loss can attract traffic for about 10 s, of which 4 to 8 s before any pod of it, the gate agent included, can run: Cilium announces the shared address from endpoints the API server persisted as Ready ([09](09-anycast-bgp.md), Limits). The gate agent closes the Service at its first look without waiting for the leader lease, which ended the requests the returning site answered; the route is still held, and `hack/e2e-arch.sh anycast-cilium` stays red on it.
 
 ## Running them on kind
 

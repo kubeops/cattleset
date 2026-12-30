@@ -64,7 +64,10 @@ Measured on the lab, always with the database fencing writes:
 A rolling update started before a database switchover pauses while the database moves and resumes once its group is
 Steady (verified: converged on both sites about 75 s after the move). The hub's `servingDCs` is empty for a minute or two around a move and never lists two DCs for a gated herd. A
 restarted spoke keeps its last admission until its gate agent runs again (14 to 47 s measured with the old 15 s
-leader lease; a gate agent alone now uses a 6 s lease). The database refused the writes in every case.
+leader lease; a gate agent alone now uses a 6 s lease, and closes a Service it finds open and not admitted without
+waiting for the lease). A whole DC that comes back from a power loss can still attract traffic, through a provider that
+announces a shared address from persisted endpoints (Cilium), for the 4 to 8 s before any pod of the DC can run (and the endpoint controller
+of its control plane, 2 to 8 s more): see design/09, Limits. The database refused the writes in every case.
 
 ## Choosing a standby size
 

@@ -192,16 +192,66 @@ ap_kill_extra() {
 # The Member that was lost was open when it went down, and its Service still selected the pods: when it starts again nothing
 # may be sent to it while another site is open ("it does not take traffic back by itself", design/01, which 09 builds on).
 # Requests run from before its node starts until it is settled as the standby. The checks are soft (a failure is recorded, the
-# failback and the freeze after it still run, and the case fails at its end). The first runs that looked found Cilium announcing
-# the address from the returning Member for 11 to 13 s before its gate agent, which must wait for the dead agent's leader lease
-# (about 7 s), had closed the Service. Whether a request is then answered by the returning Member (14, 2, 0 and 0 requests in
-# four runs) or lost (several in every run) depends on how soon its pods are Ready, so the router's own routes, which showed
-# it every time, are judged as well: no route to a Member that is not admitted.
+# failback and the freeze after it still run, and the case fails at its end).
+#
+# What the first runs found, and what is left. Cilium announced the address from the returning Member for 12 to 14 s, and
+# the Member answered 25 to 27 requests per affected client in that time, because its gate agent had to win the leader lease
+# its dead predecessor still held (6 to 8 s) before it closed the Service. The agent now closes it at its first look, without
+# the lease (gate.Sweeper), and the requests the returning Member answers are 0. The router's route is still held, for 9.5
+# to 11.7 s: Cilium announces from the endpoints the API server persisted, which still say Ready, 13 to 16 s after the node
+# starts; no pod of the Member, the gate agent included, runs before the CNI is ready (17 to 24 s); and the returned control
+# plane's endpoint controller removes the endpoints of a closed Service only when it starts, 2 to 8 s after the close. So the
+# route check below stays strict and this case stays red until the design closes that window (design/09, Limits); what the fix
+# changed is what the clients are answered with.
 ap_before_restore() { # TO FROM
     RESTORE_NAME=restore-$H_CS-$2
     RESTORE_T0=$(ms)
     LOAD_MAX=900 clients_start "$RESTORE_NAME"
 }
+
+# restore_timeline FROM: where the time went between the start of FROM's node and its Service being closed again, read after the
+# fact from what the Member kept (start times and Ready conditions of the pods, the gate agents' own logs, the leader lease, the
+# Service's managed fields, the router's samples), as milliseconds after RESTORE_T0, which is just before "docker start". What the
+# API server stamps has a resolution of one second, what a log line carries has a millisecond. It is a note and not an assertion:
+# it is the breakdown that "a returning Member announces the address before its gate has closed it" has to be read against.
+iso_ms() { date -d "$1" +%s%3N 2>/dev/null || echo 0; }
+since_t0() { if (($1 > 0)); then echo "+$(($1 - RESTORE_T0))ms"; else echo "n/a"; fi; }
+restore_timeline() (
+    set +e +o pipefail # every line is a best effort: a missing fact is reported as n/a, it never ends the case
+    local from=$1 pods pod ns name started ready line ts t routes first lease acq
+    note "restore timeline of $from, in ms after RESTORE_T0 (just before docker start; the API server's stamps are whole seconds)"
+    note "  node container started                 $(since_t0 "$(iso_ms "$(docker inspect -f '{{.State.StartedAt}}' "${PFX}$from-control-plane")")")"
+    # every pod of the three that matter, each container's start and the Ready condition
+    pods=$(k "$from" get pods -A -o json | jq -r '.items[]
+        | select((.metadata.namespace == "kube-system" and (.metadata.name | startswith("cilium")) and (.metadata.name | startswith("cilium-operator") | not))
+                 or .metadata.namespace == "cattleset-system" or .metadata.namespace == "'"$H_NS"'")
+        | [.metadata.namespace, .metadata.name, ([.status.containerStatuses[]?.state.running.startedAt] | max // ""),
+           ([.status.conditions[]? | select(.type == "Ready") | .lastTransitionTime][0] // "")] | @tsv')
+    while IFS=$'\t' read -r ns name started ready; do
+        [[ -n $name ]] || continue
+        note "  $(printf '%-52s' "$ns/$name") container started $(since_t0 "$(iso_ms "$started")"), Ready $(since_t0 "$(iso_ms "$ready")")"
+    done <<<"$pods"
+    # the gate agents: first line of the log of the current container, the lease, the first pass, the flip
+    for pod in $(k "$from" -n cattleset-system get pods -l app.kubernetes.io/component=gate-agent -o name 2>/dev/null); do
+        name=${pod#pod/}
+        line=$(k "$from" -n cattleset-system logs "$pod" --timestamps 2>/dev/null || true)
+        for ts in 'attempting to acquire leader lease' 'gate sweep closed' 'gate sweep done' 'successfully acquired lease' 'Starting workers' 'gate flip'; do
+            t=$(grep -m1 -F "$ts" <<<"$line" | cut -d' ' -f1)
+            [[ -n $t ]] && note "  gate agent $name: '$ts' at $(since_t0 "$(iso_ms "$t")")"
+        done
+        t=$(head -1 <<<"$line" | cut -d' ' -f1)
+        [[ -n $t ]] && note "  gate agent $name: first log line at $(since_t0 "$(iso_ms "$t")")"
+    done
+    lease=$(k "$from" -n cattleset-system get lease -o json 2>/dev/null | jq -r '.items[] | select(.metadata.name | startswith("cattleset-gate-agent")) | [.spec.acquireTime // "", .spec.holderIdentity // ""] | @tsv' | head -1)
+    acq=${lease%%$'\t'*}
+    note "  gate agent leader lease acquired       $(since_t0 "$(iso_ms "$acq")") (holder ${lease#*$'\t'})"
+    t=$(svc_json "$from" | jq -r '[.metadata.managedFields[]? | select(.manager == "cattleset-gate-agent") | .time] | max // ""')
+    note "  Service last written by the gate agent $(since_t0 "$(iso_ms "$t")") (its heartbeat moves this, so it is a bound, not the close)"
+    routes=$OUT/$RESTORE_NAME-routes.txt
+    first=$(route_first_with "$routes" "${NODE_IP[$from]}" "$RESTORE_T0")
+    t=$(route_last_with "$routes" "${NODE_IP[$from]}" "$RESTORE_T0")
+    note "  router held a route to $from's node    from $(since_t0 "${first:-0}") to $(since_t0 "${t:-0}")"
+)
 ap_after_restore() { # TO FROM
     local to=$1 from=$2 files=()
     local f now late total okn routes first last lost
@@ -209,6 +259,7 @@ ap_after_restore() { # TO FROM
     now=$(ms)
     routes=$OUT/$RESTORE_NAME-routes.txt
     routes_sampled "$routes"
+    restore_timeline "$from"
     first=$(route_first_with "$routes" "${NODE_IP[$from]}" "$RESTORE_T0")
     if [[ -z $first ]]; then
         ok "the router held no route to $from's node while it came back and $to was the open site"

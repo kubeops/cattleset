@@ -581,6 +581,26 @@ the default timers was not run.
   hold an endpoint advertise, which is what is wanted. Kind has one node per Member, so the spread over several nodes
   of one Member was not measured.
 - The control plane needs a third location for automatic failover: see the README.
+- **A Member that returns from a power loss can announce the address before its gate agent can run.** Measured with Cilium on
+  the lab (a whole Member stopped under load and started again, as in the loss of a Member above; 2 runs before the change and 5
+  after): Cilium announced the address 13 to 16 s after the node started, from the EndpointSlices the API server had persisted
+  as Ready (the returned control plane's endpoint controller does not correct them until it starts), and the router sent it
+  traffic. A gate agent is a pod and runs only once the CNI is ready, 17 to 24 s after the start. It used to close the Service
+  only after it had won the leader lease its dead predecessor still held (6 to 8 s more), and the returning Member answered 25
+  to 27 requests for each client the router sent it. The agent now closes what it finds open and not admitted at its first look,
+  without the lease (DESIGN.md, the startup sweep), and the returning Member answered none in the 5 runs. The route was held
+  for 9.5 to 11.7 s instead of 14, because the endpoint controller removes the endpoints of the closed Service only when it
+  starts, 2 to 8 s after the close. What is left, about 10 s of a route to a Member that cannot serve (the requests that
+  hash to it time out, none is answered wrongly), is the time before any agent can run plus the control plane's own recovery,
+  which an agent that is a pod cannot shorten. MetalLB did not show it in the recorded runs (the cause was not investigated).
+  Closing it needs a change of design, which was not made; these are the options, none measured: (a) a gate that runs
+  before the CNI (a host-network DaemonSet or a static pod with the API server's address from the host, tolerating every
+  taint), which also has to remove or ignore the endpoints that the control plane has not yet corrected, so the agent
+  would need the right to delete the Service's EndpointSlices; (b) a provider-side switch that the agent owns and that is
+  not derived from stale endpoints, such as the label an advertisement selects, which has the same persisted-state problem
+  unless (a) closes it first; (c) a router that damps a Member whose session is new, which needs a per-platform policy and
+  delays a legitimate failover as well. `hack/e2e-arch.sh anycast-cilium` keeps asserting that the router holds no route to a Member
+  that is not admitted, and stays red on it.
 
 ## Verified, and not verified
 
@@ -591,6 +611,6 @@ Cluster with a closed site, planned switchover and failback under load, stopping
 (MetalLB with short and with default BGP timers, Cilium with short ones). The test in `pkg/controller/cattleset/design_scenarios_test.go` runs the
 two herds through the hot-standby scenario and asserts the Service the controller renders.
 
-**Not verified:** dr-controlplane and KubeDB (played); the real detection time; a hardware router, BFD, IPv6, authentication;
+**Not verified:** a returning Member's route before its gate agent can run (Limits, above: measured, not closed); dr-controlplane and KubeDB (played); the real detection time; a hardware router, BFD, IPv6, authentication;
 several nodes per Member; Cilium with a frozen node under the default timers; ActiveActive; clients outside the router's network;
 losing dc-b (the Member that holds the hub in this lab).
