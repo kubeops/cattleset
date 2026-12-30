@@ -21,16 +21,18 @@
 
 # ---------------------------------------------------------------------------
 # The base. WITH_METALLB and CALICO are 1 for the layers that need LoadBalancer Services or a CNI of
-# their own; the plain cases leave both out.
-base_up() { # WITH_METALLB CALICO TOOLS
-    local metallb=$1 calico=$2 tools=$3
+# their own; the plain cases leave both out. CILIUM is 1 for the Cilium BGP case: Cilium is the CNI of every
+# cluster (kube-proxy replacement and the BGP control plane), and it gives the LoadBalancer addresses, so
+# it goes with WITH_METALLB 0.
+base_up() { # WITH_METALLB CALICO TOOLS [CILIUM]
+    local metallb=$1 calico=$2 tools=$3 cilium=${4:-0}
     mkdir -p "$LAB/state"
     phase "tools: clusteradm $OCM_VERSION${tools:+, $tools}"
     TOOLS="clusteradm metallb${tools:+ $tools}" "$ROOT/hack/mesh-lab/tools.sh"
     phase "the base: clusters, OCM $OCM_VERSION, the hub controller, the gate agents, the databases"
     # Docker's own image store builds the application image; the controller is built from this checkout.
-    WITH_METALLB=$metallb CNI_CALICO=$([[ $calico == 1 ]] && echo 1 || true) SKIP_BUILD=${E2E_SKIP_BUILD:-} \
-        "$ROOT/hack/mesh-lab/up.sh"
+    WITH_METALLB=$metallb CNI_CALICO=$([[ $calico == 1 ]] && echo 1 || true) CNI_CILIUM=$([[ $cilium == 1 ]] && echo 1 || true) \
+    SKIP_BUILD=${E2E_SKIP_BUILD:-} "$ROOT/hack/mesh-lab/up.sh"
     phase "the played dr-controlplane: Leases, markers, FailoverGroups"
     "$ROOT/hack/mesh-lab/drc.sh" seed
     "$ROOT/hack/mesh-lab/drc.sh" start
@@ -165,6 +167,19 @@ k8gb_up() {
     PLATFORM_FILE=$ROOT/design/manifests/08-k8gb-gslb/20-platform.yaml "$ROOT/hack/traffic-lab/k8gb/up.sh"
 }
 
+# bgp_up PROVIDER (metallb or cilium): the router of design/09 and the platform team's BGP objects of the provider. The
+# lab scripts of hack/traffic-lab/anycast do the work: an FRRouting container on the lab network that peers over eBGP with
+# the node of each Member (keepalive 3 s, hold time 9 s, ECMP across the two Members' ASNs), two client containers behind it
+# that reach the shared address through it, and the design's own 20-<provider>.yaml applied to each Member (only the ASN of
+# the Member and the router's address, which is this lab's, differ from the file).
+bgp_up() {
+    local provider=$1
+    phase "the router (FRRouting, $FRR_IMAGE) with two clients behind it, and the $provider BGP objects of design/manifests/09-anycast-bgp"
+    docker pull -q "$FRR_IMAGE" >/dev/null || die "pulling $FRR_IMAGE failed"
+    "$ROOT/hack/traffic-lab/anycast/router.sh" up
+    "$ROOT/hack/traffic-lab/anycast/$provider.sh"
+}
+
 # ---------------------------------------------------------------------------
 # Tearing the lab down: the played dr-controlplane, every cluster of the lab (whichever layout made it),
 # the lab's containers, and its network. Only names that begin with $PFX or are $NET.
@@ -174,5 +189,5 @@ lab_down() {
     for c in hub dc-a dc-b; do kind delete cluster --name "${PFX}$c" >/dev/null 2>&1 || true; done
     for n in $(docker ps -a --format '{{.Names}}' | grep "^${PFX}lab-" || true); do docker rm -f "$n" >/dev/null 2>&1 || true; done
     docker network rm "$NET" >/dev/null 2>&1 || true
-    rm -rf "$LAB/state" "$LAB/kubeconfig"
+    rm -rf "$LAB/state" "$LAB/kubeconfig" "$LAB/frr"
 }

@@ -27,6 +27,15 @@
 #   REACH=local|all                 whether a client can reach the open site from either Member
 #                                   (a Service of the Member only, or a mesh, a slice, DNS)
 #   clients_start NAME, client_files NAME, client_rule FILE ACTIVE: the clients (defaults below)
+#   clients_stop (optional)         ends loops that killing the process which started them does not end (loops_stop calls it)
+#
+# A case can look at what its own layer shows by defining any of these hooks (none is required):
+#   ap_after_move TO FROM                       a planned move is settled, TO is open and FROM is closed
+#   ap_planned_extra NAME FROM TO TM CLOSED_AT  the run is judged; TM is when the move began and CLOSED_AT when FROM's Service
+#                                               had no endpoint left (epoch ms); NAME names the run's files under $OUT
+#   ap_after_kill TO FROM                       FROM was lost and TO serves
+#   ap_kill_extra NAME FROM TO TK               the run is judged; TK is when FROM's node had stopped (epoch ms)
+#   ap_before_restore TO FROM / ap_after_restore TO FROM   around the start of the Member that was lost
 
 AP_HPA=${AP_HPA:-0}
 AP_FLOOR_ACTIVE=${AP_FLOOR_ACTIVE:--1}
@@ -251,6 +260,7 @@ ap_planned() {
     check_first "$name" "$to" "$tm"
     CHECK_PHASE=move check_files "$name" "$from" "$to" "$closed_at" $((done_at + 3000)) $((done_at + TAIL * 1000))
     note "$from's Service had no endpoint $((closed_at - tm)) ms after the move began"
+    if declare -F ap_planned_extra >/dev/null; then ap_planned_extra "$name" "$from" "$to" "$tm" "$closed_at"; fi
 }
 
 # ap_kill FROM TO: the whole Member FROM stopped under load; the played failure detector fires DETECT seconds later.
@@ -282,12 +292,14 @@ ap_kill() {
     unset SRCS
     check_first "$name" "$to" "$tk" $(($(scaled "$T_HEALTH") + DETECT))
     CHECK_PHASE=move check_files "$name" "$from" "$to" "$tk" $((done_at + 3000)) $((done_at + TAIL * 1000))
+    if declare -F ap_kill_extra >/dev/null; then ap_kill_extra "$name" "$from" "$to" "$tk"; fi
 }
 
 # ap_restore FROM TO: the stopped Member is started again; the herd must come back as the standby.
 ap_restore() {
     local from=$1 to=$2 t=$SECONDS
     phase "$from started again: it returns as the closed standby, nothing moves by itself"
+    if declare -F ap_before_restore >/dev/null; then ap_before_restore "$to" "$from"; fi
     docker start "${PFX}$from-control-plane" >/dev/null
     eventually "$from's API server answers" 180 k "$from" --request-timeout=3s get --raw /readyz
     eventually "every pod of $from is Running or Completed" "$T_POD" \
@@ -298,6 +310,7 @@ ap_restore() {
     eventually "$from's work agent has applied the latest generation of every ManifestWork kept for it" "$T_AGENT" work_synced "$from"
     note "$from was back after $((SECONDS - t))s"
     expect_state "$to"
+    if declare -F ap_after_restore >/dev/null; then ap_after_restore "$to" "$from"; fi
 }
 
 # the whole lifecycle of an active-passive case

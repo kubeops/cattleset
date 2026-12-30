@@ -36,6 +36,7 @@ export NODE_IMAGE=kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f7
 
 # Read by the lab scripts (their own defaults are the same values).
 export K8GB_VERSION=v1.1.0     # chart, hack/traffic-lab/k8gb/up.sh
+export CILIUM_VERSION=1.19.12  # chart, hack/mesh-lab/up.sh with CNI_CILIUM=1 (the BGP speaker of the Cilium case)
 export EG_VERSION=v1.10.1      # Envoy Gateway chart, same
 export KUBESLICE_VERSION=1.5.0 # controller and worker charts, hack/mesh-lab/kubeslice.sh
 export CERT_MANAGER_CHART_VERSION=v1.7.0
@@ -46,3 +47,9 @@ export CALICO_VERSION=v3.33.1 # hack/mesh-lab/up.sh with CNI_CALICO=1
 E2E_GATEWAY_API_VERSION=v1.6.3
 E2E_GATEWAY_API_SHA256=356c2b8e286a964dc20995435659ad1095386329974793af10bbfe3eff977fe5
 export K8GB_CHART_SHA256=0ec2da9adcc5bf58ad40cc4d14b91dcc329e3900a89af46534d287a38072567f
+export CILIUM_CHART_SHA256=f4abec6d3f21587cac849fba2c74f055306fd2c936ec7b5639778a3d862cacc2
+
+# The router of the anycast cases (hack/traffic-lab/anycast/router.sh), by digest: FRRouting 10.3.0, the version
+# design/09-anycast-bgp.md was measured with. MetalLB is METALLB_VERSION of hack/mesh-lab/lib.sh (its manifest is
+# checked against a sha256 there).
+export FRR_IMAGE=quay.io/frrouting/frr@sha256:c26f183a7ac0ece17565bc147d2e7126d6f24a55b178c6a5275b4902b921692b

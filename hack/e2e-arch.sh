@@ -22,6 +22,7 @@
 #   hack/e2e-arch.sh list [--json]     the cases
 #   hack/e2e-arch.sh hot-standby       one case, by name (or by its number: 01)
 #   hack/e2e-arch.sh istio k8gb-gslb   several, one after the other
+#   hack/e2e-arch.sh anycast           every case whose name begins "anycast-" (MetalLB and Cilium); so does the number: 09
 #   hack/e2e-arch.sh all               every case, each in a fresh lab; a failure does not stop the next
 #   hack/e2e-arch.sh check             the list, the cases' files and the workflow agree
 #   hack/e2e-arch.sh versions          every pinned version
@@ -39,8 +40,8 @@
 #   REUSE=1              do not delete the lab first, and when the clusters of a KEEP=1 run are up, use them as they are
 #                        (only for iterating on a case: objects the earlier run left are still there)
 #
-# Adding a case (09, anycast BGP, is next): a line in hack/e2e-arch/cases.txt, an option in the workflow's
-# choice list, and hack/e2e-arch/case-NAME.sh. "check" fails until all three agree.
+# Adding a case: a line in hack/e2e-arch/cases.txt, an option in the workflow's choice list, and
+# hack/e2e-arch/case-NAME.sh. "check" fails until all three agree.
 
 set -euo pipefail
 
@@ -61,22 +62,39 @@ registry() {
 }
 case_names() { registry | cut -d'|' -f1; }
 
-# resolve NAME: a case name, or the number of its design document, as a name
+# resolve WORD: the cases a word names, one per line. A case name is that case. Otherwise a word is the number of a design
+# document (09: every case that runs it) or the beginning of names (anycast: anycast-metallb and anycast-cilium).
 resolve() {
     local n
-    n=$(registry | awk -F'|' -v x="$1" '$1 == x || $2 == x {print $1; exit}')
+    n=$(registry | awk -F'|' -v x="$1" '$1 == x {print $1}')
+    [[ -n $n ]] || n=$(registry | awk -F'|' -v x="$1" '$2 == x || index($1, x "-") == 1 {print $1}')
     [[ -n $n ]] || {
         echo "unknown case '$1'; the cases are: $(case_names | tr '\n' ' ')" >&2
         exit 2
     }
     echo "$n"
 }
+# case_groups: the words that name several cases by the beginning of their names (the first word of the name, when more than one case has it)
+case_groups() { case_names | sed 's/-.*//' | sort | uniq -d; }
+# workflow_choices: what the workflow's choice list must offer: all, then each case in order, a group before its first case
+workflow_choices() {
+    echo all
+    local n g seen=" "
+    while read -r n; do
+        g=${n%%-*}
+        if [[ $seen != *" $g "* ]] && case_groups | grep -qx "$g"; then
+            echo "$g"
+            seen="$seen$g "
+        fi
+        echo "$n"
+    done < <(case_names)
+}
 
 cmd_list() {
     if [[ ${1:-} == --json ]]; then
         registry | jq -Rn '[inputs | split("|") | {name: .[0], doc: .[1], platform: .[2], timeout: (.[3] | tonumber), title: .[4]}]'
     else
-        registry | awk -F'|' '{printf "%-14s %s  %-6s %3s min  %s\n", $1, $2, $3, $4, $5}'
+        registry | awk -F'|' '{printf "%-16s %s  %-12s %3s min  %s\n", $1, $2, $3, $4, $5}'
     fi
 }
 
@@ -101,7 +119,7 @@ cmd_check() {
             echo "check: malformed line for '$name' in $CASES" >&2
             bad=1
         }
-        case $platform in base | istio | slice | k8gb) ;; *)
+        case $platform in base | istio | slice | k8gb | bgp-metallb | bgp-cilium) ;; *)
             echo "check: $name: unknown platform '$platform'" >&2
             bad=1
             ;;
@@ -127,8 +145,8 @@ cmd_check() {
         echo "check: $WORKFLOW does not exist" >&2
         exit 1
     }
-    if [[ $(workflow_options | tr '\n' ' ') != "all $(case_names | tr '\n' ' ')" ]]; then
-        echo "check: the workflow's choice list is [$(workflow_options | tr '\n' ' ')], want [all $(case_names | tr '\n' ' ')]" >&2
+    if [[ $(workflow_options | tr '\n' ' ') != "$(workflow_choices | tr '\n' ' ')" ]]; then
+        echo "check: the workflow's choice list is [$(workflow_options | tr '\n' ' ')], want [$(workflow_choices | tr '\n' ' ')]" >&2
         bad=1
     fi
     ((bad == 0)) || exit 1
@@ -154,6 +172,8 @@ KubeSlice charts      $KUBESLICE_VERSION (cert-manager chart $CERT_MANAGER_CHART
 k8gb chart            $K8GB_VERSION
 Envoy Gateway chart   $EG_VERSION
 Gateway API CRDs      $E2E_GATEWAY_API_VERSION
+Cilium chart          $CILIUM_VERSION
+FRRouting (router)    $FRR_IMAGE
 EOF
     )
 }
@@ -210,6 +230,7 @@ one() {
     fi
     case_run
     phase_end
+    settle_deferred
 }
 
 # default_up: the layer the registry names, with what its cases share
@@ -233,6 +254,14 @@ default_up() {
             base_up 1 0 ""
             k8gb_up
             clients_up
+            ;;
+        bgp-metallb)
+            base_up 1 0 ""
+            bgp_up metallb
+            ;;
+        bgp-cilium)
+            base_up 0 0 "" 1
+            bgp_up cilium
             ;;
     esac
 }
@@ -259,8 +288,15 @@ finish() { # EXIT status
 
 # cmd_run NAME...: each case in a process of its own; a failed case does not stop the next one
 cmd_run() {
-    local names=() n rc=0 res out
-    if [[ $* == all ]]; then mapfile -t names < <(case_names); else for n in "$@"; do names+=("$(resolve "$n")"); done; fi
+    local names=() n rc=0 res out found
+    if [[ $* == all ]]; then
+        mapfile -t names < <(case_names)
+    else
+        for n in "$@"; do
+            found=$(resolve "$n") || exit 2
+            mapfile -t -O "${#names[@]}" names <<<"$found"
+        done
+    fi
     if ((${#names[@]} == 1)); then
         one "${names[0]}"
         return

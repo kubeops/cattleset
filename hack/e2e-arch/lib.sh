@@ -36,6 +36,11 @@ export NET=cattleset-e2e
 export SUBNET=${E2E_SUBNET:-172.29.0.0/16}
 export POOL_PREFIX=${E2E_POOL_PREFIX:-172.29.255}
 export BIND_IP=172.29.0.53 RESOLVER_IP=172.29.0.54
+# the router of the anycast cases (hack/traffic-lab/anycast): its address on the lab network, and the names of its containers
+export ROUTER_IP=172.29.0.250 ROUTER=${PFX}lab-router CLIENT_PFX=${PFX}lab-client-
+# four clients behind it, so that the router's hash puts at least one of them down each path (with two, both can take the same one,
+# and a Member that answered when it should not would be missed with probability 1 in 4)
+export CLIENTS=4
 export APP_IMAGE=orders-api:e2e CS_IMAGE=cattleset:e2e
 export SITE_PREFIX=e2e- # the application names its site after the node: cattleset-e2e-dc-a-control-plane is site e2e-dc-a
 export OUT=$E2E_OUT/${CASE:-none}/traffic
@@ -83,6 +88,16 @@ T_DNS=120
 
 # a KubeSlice ServiceImport following the pods' serving label (measured 19 to 21 s)
 T_SLICE=240
+
+# a BGP speaker withdrawing or announcing the address after the Service's endpoints changed, and the router taking the update:
+# watch driven in both speakers (measured about 1 s). A neighbor that is stopped or frozen is dropped by the hold time of the
+# design's own manifests, 9 s (design/09 measured the route gone 8 to 9 s after a freeze, and about 80 s with the defaults,
+# which is what this bound is there to tell apart): three hold times
+T_BGP=30
+
+# a speaker's session with the router coming back after its node was stopped and started again: the node boots, the speaker
+# pod starts, and both ends retry connecting (the connect retry timer of FRR and of Cilium is 120 s by default)
+T_BGP_SESSION=300
 
 # how long the new site must keep answering, after it started to, before the run is judged
 TAIL=15
@@ -155,6 +170,22 @@ holds() {
     done
     ok "$desc (held ${secs}s)"
 }
+# Deferred failures. An assertion about one step of a lifecycle whose later steps do not depend on it can be soft: the failure is
+# printed and recorded, the case goes on so that the steps after it still run and report, and the case fails at its end with every
+# recorded failure (settle_deferred). Nothing is weakened by it: a case with a deferred failure is red.
+DEFERRED=()
+soft_fail() {
+    printf '\n  FAIL (deferred, the case goes on): %s\n' "$*" >&2
+    DEFERRED+=("$*")
+    printf 'FAILED (deferred): %s\n' "$*" >>"$CASE_OUT/assertions.txt"
+}
+# soft_assert_eq DESC GOT WANT / soft_assert_ge DESC GOT WANT
+soft_assert_eq() { if [[ $2 == "$3" ]]; then ok "$1: $2"; else soft_fail "$1: got '$2', want '$3'"; fi; }
+soft_assert_ge() { if (($2 >= $3)); then ok "$1: $2 (at least $3)"; else soft_fail "$1: got $2, want at least $3"; fi; }
+settle_deferred() {
+    if ((${#DEFERRED[@]} > 0)); then die "${#DEFERRED[@]} deferred failure(s): $(printf '(%s) ' "${DEFERRED[@]}")"; fi
+}
+
 # assert DESC CMD...: CMD succeeds now.
 assert() {
     local desc=$1
@@ -384,6 +415,8 @@ SITE_OF() { echo "${SITE_PREFIX}$1"; } # SITE_OF dc-a -> e2e-dc-a
 # (or the process on the host) ends it at its next write.
 loops_stop() {
     local p
+    # a case whose loops run in containers that docker exec carries (it does not pass a closed pipe on to the process) ends them itself
+    if declare -F clients_stop >/dev/null; then clients_stop; fi
     for p in "${LOOP_PIDS[@]:-}"; do kill "$p" 2>/dev/null || true; done
     wait "${LOOP_PIDS[@]:-}" 2>/dev/null || true
     LOOP_PIDS=()

@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       architecture:
-        description: 'The reference architecture to run, or all of them (one job each)'
+        description: 'The reference architecture to run, or all of them (one job each). anycast runs design 09 with MetalLB and with Cilium, two jobs'
         type: choice
         default: all
         options:
@@ -26,6 +26,9 @@ on:
           - istio
           - kubeslice
           - k8gb-gslb
+          - anycast
+          - anycast-metallb
+          - anycast-cilium
 
 permissions:
   contents: read
@@ -51,7 +54,7 @@ jobs:
         env:
           ARCHITECTURE: ${{ inputs.architecture }}
         run: |
-          matrix=$(./hack/e2e-arch.sh list --json | jq -c --arg a "$ARCHITECTURE" '{include: map(select($a == "all" or .name == $a))}')
+          matrix=$(./hack/e2e-arch.sh list --json | jq -c --arg a "$ARCHITECTURE" '{include: map(select($a == "all" or .name == $a or (.name | startswith($a + "-"))))}')
           if [ "$(jq '.include | length' <<<"$matrix")" -eq 0 ]; then
             echo "no case is called '$ARCHITECTURE'" >&2
             exit 1
@@ -76,8 +79,9 @@ jobs:
           go-version: '1.27'
 
       # A standard runner is 4 vCPUs, 16 GB of memory and a 14 GB disk with about 30 GB free on /. Three kind
-      # clusters, OCM, and for istio, kubeslice and k8gb-gslb a mesh, a slice or a DNS stack need most of the
-      # memory and about 8 GB of images; the preinstalled toolchains are the cheapest place to find the disk.
+      # clusters, OCM, and for istio, kubeslice, k8gb-gslb and the anycast cases a mesh, a slice, a DNS stack or
+      # a BGP router with its speakers need most of the memory and about 8 GB of images; the preinstalled
+      # toolchains are the cheapest place to find the disk.
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
