@@ -219,12 +219,11 @@ func TestSweepDoesNotTakeAServingSiteDown(t *testing.T) {
 	if !s.admitted() {
 		t.Fatal("setup: the site must be serving")
 	}
-	rv := s.svc().ResourceVersion
 
 	for i := 0; i < 3; i++ { // the agent is restarted three times in a row
 		s.advance(2 * time.Second)
 		s.setMarker("primary-dc-pg-docs", here, "")
-		rv = s.svc().ResourceVersion
+		rv := s.svc().ResourceVersion
 		s.sweep()
 		if !s.admitted() || s.svc().ResourceVersion != rv {
 			t.Fatalf("restart %d: the sweep touched a serving site: admitted=%v selector=%v", i, s.admitted(), s.svc().Spec.Selector)
