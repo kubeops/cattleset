@@ -1,6 +1,6 @@
 # DC/DR reference architectures for CattleSet
 
-Seven reference architectures for one application across **two Kubernetes clusters** (two Member
+Nine reference architectures for one application across **two Kubernetes clusters** (two Member
 workload clusters, here `dc-a` and `dc-b`), with the manifests to deploy each and an executable check
 that the documents match the code.
 
@@ -108,17 +108,18 @@ directory deployed from `manifests/` (only the image, the downward-API `NODE_NAM
 substituted, so ten pods fit a 4 vCPU runner). A case fails when the design is violated: who serves in steady state, a
 closed site that gets a request, a planned switchover, the loss of a Member, the failback, and what is specific to the
 architecture (the replica counts of 2 and 3, the surge of 4, the DestinationRule of 6, the KubeSlice export selector
-of 7, the DNS answer of 8).
+of 7, the DNS answer of 8, the router's BGP table of 9, with MetalLB and with Cilium).
 
 ```
 hack/e2e-arch.sh list                 # the cases, the document each one runs, the platform it needs
 hack/e2e-arch.sh warm-standby         # one case (a name or a number: 2)
 hack/e2e-arch.sh hot-standby istio    # several, one after the other
+hack/e2e-arch.sh anycast              # a word that begins several names runs all of them (anycast-metallb, anycast-cilium; so does 9)
 hack/e2e-arch.sh all                  # every case, one at a time, each in its own cluster set; the exit code says if any failed
 ```
 
 In GitHub it is the workflow `e2e-arch` (Actions, Run workflow): pick one architecture or `all`, which runs one job per
-architecture. The workflow is started by hand only; it is not part of `ci.yml`.
+architecture (`anycast` runs design 9 with MetalLB and with Cilium, two jobs). The workflow is started by hand only; it is not part of `ci.yml`.
 
 The table says what each case plays and does not run. `dr-controlplane` and the database operator are played by
 `hack/mesh-lab/drc.sh` (the Leases, the scope markers and the order of a move) and by a plain PostgreSQL pod per Member

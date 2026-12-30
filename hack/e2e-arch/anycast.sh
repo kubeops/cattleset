@@ -194,8 +194,8 @@ ap_kill_extra() {
 # Requests run from before its node starts until it is settled as the standby. The checks are soft (a failure is recorded, the
 # failback and the freeze after it still run, and the case fails at its end). The first runs that looked found Cilium announcing
 # the address from the returning Member for 11 to 13 s before its gate agent, which must wait for the dead agent's leader lease
-# (about 7 s), had closed the Service. Whether a request is then answered by the returning Member (14, 2 and 0 requests in
-# three runs) or lost (5 each for two clients) depends on how soon its pods are Ready, so the router's own routes, which showed
+# (about 7 s), had closed the Service. Whether a request is then answered by the returning Member (14, 2, 0 and 0 requests in
+# four runs) or lost (several in every run) depends on how soon its pods are Ready, so the router's own routes, which showed
 # it every time, are judged as well: no route to a Member that is not admitted.
 ap_before_restore() { # TO FROM
     RESTORE_NAME=restore-$H_CS-$2

@@ -52,3 +52,9 @@ cluster, container and network of a run starts with `cattleset-e2e`, and `hack/e
 * A client that can only be shown "the closed site did not answer" is not asked to be served (`client_rule` `deny`).
 * Nothing played is claimed as real: `CASE_PLAYED` says what is played, and the summary prints it.
 * A case that finds a bug in the product fails; do not widen a bound or skip a client to get it green.
+* An assertion about one step whose failure should not hide the steps after it may be soft (`soft_assert_eq`, `soft_assert_ge`,
+  `soft_fail`): the failure is printed and recorded, the case goes on, and `settle_deferred` fails it at its end with every
+  recorded failure. A soft assertion is as red as any other; it only keeps the later steps reporting. The anycast cases use it
+  for what a Member that returns after being lost does to the router while another site is open.
+* A loop that runs inside a container is ended inside it (`clients_stop`): killing the `docker exec` that started it does not
+  end it, and it would send requests through every later step.
