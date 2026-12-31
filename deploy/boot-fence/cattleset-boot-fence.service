@@ -1,0 +1,17 @@
+# PROTOTYPE, design/09-anycast-bgp.md "Boot fence". Arms the fence before anything can speak BGP.
+[Unit]
+Description=CattleSet boot fence: drop BGP until this boot's gate state is confirmed
+DefaultDependencies=no
+# after anything that loads a firewall ruleset at boot and may flush it
+After=local-fs.target nftables.service firewalld.service netfilter-persistent.service
+Before=network-pre.target containerd.service kubelet.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/cattleset-boot-fence arm
+
+# Fail closed: if the fence cannot be armed, kubelet does not start.
+[Install]
+RequiredBy=kubelet.service

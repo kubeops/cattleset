@@ -1,0 +1,84 @@
+# PROTOTYPE, design/09-anycast-bgp.md "Boot fence". The release agent, on every node that
+# carries the host unit (label it apps.k8s.appscode.com/boot-fence=true). It is separate
+# from the gate agent: the gate agent gets no host access for this, and this agent gets no
+# write access to the API. It holds no capability; all it can do to the node is write the
+# request file, which the host unit compares with this boot's token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cattleset-boot-fence
+  namespace: cattleset-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cattleset-boot-fence
+rules:
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [list]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cattleset-boot-fence
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cattleset-boot-fence }
+subjects:
+  - { kind: ServiceAccount, name: cattleset-boot-fence, namespace: cattleset-system }
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: cattleset-boot-fence
+  namespace: cattleset-system
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: cattleset, app.kubernetes.io/component: boot-fence }
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: cattleset, app.kubernetes.io/component: boot-fence }
+    spec:
+      serviceAccountName: cattleset-boot-fence
+      priorityClassName: system-node-critical
+      nodeSelector:
+        apps.k8s.appscode.com/boot-fence: "true"
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: release
+          image: cattleset-boot-fence:prototype
+          env:
+            - { name: SETTLE, value: "3" }
+            - { name: HOME, value: /tmp }
+            # Cilium only. Remove it, and the volume, for another BGP speaker. The socket is
+            # Cilium's whole agent API, not only the read used here: it is the one part of
+            # this agent that is more than least privilege.
+            - { name: CILIUM_SOCKET, value: /var/run/cilium/cilium.sock }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          # root only because the request directory and Cilium's socket are root's
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: fence, mountPath: /fence, readOnly: true }
+            - { name: request, mountPath: /fence/request }
+            - { name: cilium, mountPath: /var/run/cilium }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: fence
+          hostPath: { path: /run/cattleset-boot-fence, type: Directory }
+        - name: request
+          hostPath: { path: /run/cattleset-boot-fence/request, type: Directory }
+        - name: cilium
+          hostPath: { path: /var/run/cilium, type: DirectoryOrCreate }
+        - name: tmp
+          emptyDir: { sizeLimit: 32Mi }

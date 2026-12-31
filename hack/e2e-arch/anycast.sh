@@ -30,6 +30,8 @@
 
 VIP=${VIP:-10.200.0.10}
 export VIP
+# E2E_BOOT_FENCE=1 runs the case with the prototype boot fence of design/09 (hack/e2e-arch/boot-fence.sh)
+source "$E2E_DIR/boot-fence.sh"
 # the ASN of each Member, as the platform team's objects and the router's configuration have it (20-<provider>.yaml)
 asn_of() { if [[ $1 == dc-a ]]; then echo 64513; else echo 64514; fi; }
 # the address of each Member's node on the lab network, set by anycast_init. The keys are only ever written as $dc: shfmt rewrites a
@@ -260,6 +262,12 @@ ap_after_restore() { # TO FROM
     routes=$OUT/$RESTORE_NAME-routes.txt
     routes_sampled "$routes"
     restore_timeline "$from"
+    if [[ ${E2E_BOOT_FENCE:-} == 1 ]]; then
+        eventually "$from's boot fence was lifted by its release agent in this boot" "$T_POD" fence_released_as "$from" "released by the agent"
+        assert "$from is no longer fenced" fence_is "$from" open
+        fence_timeline "$from" "$RESTORE_T0"
+        assert "$to, which did not restart, was never fenced" fence_released_as "$to" adopted
+    fi
     first=$(route_first_with "$routes" "${NODE_IP[$from]}" "$RESTORE_T0")
     if [[ -z $first ]]; then
         ok "the router held no route to $from's node while it came back and $to was the open site"
@@ -279,6 +287,7 @@ ap_after_restore() { # TO FROM
         soft_assert_ge "$(basename "$f" .txt): percent of $total requests answered by $to, the open site, while $from came back" $((okn * 100 / total)) "$REQ_OK_RATIO"
     done
     eventually "$from's session with the router is Established again" "$T_BGP_SESSION" router_session_is "$from" Established
+    note "$from's session with the router was seen Established $(($(ms) - RESTORE_T0))ms after RESTORE_T0 (an upper bound: the checks above ran first)"
     holds "$from is back and closed: the router hears the address from $to only" 15 router_hears_is "$to"
     router_shows "$to" "$from" up
     eventually "$from's node answers nothing when the address is asked of it directly" "$T_GATE" direct_refuses "$from"
